@@ -64,6 +64,15 @@ export class ArjunAnimator {
   private contextualTimer = 0;
   private contextualDuration = 1.2;
   private contextualWeight = 0;
+  private sustainedSeated = false;
+
+  setSustainedSeated(seated: boolean): void {
+    this.sustainedSeated = seated;
+  }
+
+  isSustainedSeated(): boolean {
+    return this.sustainedSeated;
+  }
 
   triggerContextualAction(action: ArjunContextualAction, durationSec = 1.25): void {
     this.contextualAction = action;
@@ -97,67 +106,101 @@ export class ArjunAnimator {
     if (seatedVehicle) {
       this.activeState = 'driving';
       const isScooter = seatedVehicle.category === 'scooter';
+      const isMotorcycle = seatedVehicle.category === 'motorcycle';
       const isAuto = seatedVehicle.category === 'auto_rickshaw';
-      const hipBend = isScooter ? -1.08 : isAuto ? -1.16 : -0.82;
-      const kneeBend = isScooter ? 1.18 : isAuto ? 1.25 : 1.05;
-      const steerYaw = seatedVehicle.steerNorm * 0.22;
+      const speedNorm = THREE.MathUtils.clamp(seatedVehicle.speedMps / 28, 0, 1);
+      const hipBend = isScooter ? -1.08 : isAuto ? -1.18 : -0.78;
+      const kneeBend = isScooter ? 1.18 : isAuto ? 1.26 : 1.02;
+      const hipSpread = isScooter ? 0.06 : isAuto ? 0.12 : 0.14;
+      const steerYaw = seatedVehicle.steerNorm * 0.28;
+      const dynamicLeanForward =
+        seatedVehicle.leanForwardRad + (isMotorcycle ? speedNorm * 0.09 : 0);
 
       rig.pelvisGroup.position.y = THREE.MathUtils.damp(rig.pelvisGroup.position.y, 0.88, 16, safeDt);
       rig.pelvisGroup.rotation.y = THREE.MathUtils.damp(rig.pelvisGroup.rotation.y, 0, 16, safeDt);
-      rig.pelvisGroup.rotation.z = THREE.MathUtils.damp(rig.pelvisGroup.rotation.z, 0, 16, safeDt);
+      rig.pelvisGroup.rotation.z = THREE.MathUtils.damp(
+        rig.pelvisGroup.rotation.z,
+        isMotorcycle ? -seatedVehicle.leanAngleRad * 0.14 : 0,
+        14,
+        safeDt,
+      );
 
       rig.spineGroup.rotation.x = THREE.MathUtils.damp(
         rig.spineGroup.rotation.x,
-        seatedVehicle.leanForwardRad,
+        dynamicLeanForward,
         14,
         safeDt,
       );
       rig.spineGroup.rotation.z = THREE.MathUtils.damp(
         rig.spineGroup.rotation.z,
-        seatedVehicle.leanAngleRad * 0.28,
+        seatedVehicle.leanAngleRad * (isMotorcycle ? 0.34 : 0.24),
         12,
         safeDt,
       );
       rig.chestGroup.rotation.x = THREE.MathUtils.damp(
         rig.chestGroup.rotation.x,
-        seatedVehicle.leanForwardRad * 0.6,
+        dynamicLeanForward * 0.62,
         14,
         safeDt,
       );
-      rig.chestGroup.rotation.y = THREE.MathUtils.damp(rig.chestGroup.rotation.y, steerYaw * 0.4, 12, safeDt);
+      rig.chestGroup.rotation.y = THREE.MathUtils.damp(
+        rig.chestGroup.rotation.y,
+        steerYaw * (isAuto ? 0.52 : 0.38),
+        12,
+        safeDt,
+      );
 
-      rig.headGroup.rotation.y = THREE.MathUtils.damp(rig.headGroup.rotation.y, -steerYaw * 0.7, 10, safeDt);
+      rig.headGroup.rotation.y = THREE.MathUtils.damp(
+        rig.headGroup.rotation.y,
+        -steerYaw * (isMotorcycle ? 0.85 : 0.65),
+        10,
+        safeDt,
+      );
       rig.headGroup.rotation.x = THREE.MathUtils.damp(
         rig.headGroup.rotation.x,
-        -seatedVehicle.leanForwardRad * 0.85,
+        -dynamicLeanForward * 0.85,
         12,
         safeDt,
       );
 
       rig.hipL.rotation.x = THREE.MathUtils.damp(rig.hipL.rotation.x, hipBend, 16, safeDt);
       rig.hipR.rotation.x = THREE.MathUtils.damp(rig.hipR.rotation.x, hipBend, 16, safeDt);
+      rig.hipL.rotation.z = THREE.MathUtils.damp(rig.hipL.rotation.z, hipSpread, 14, safeDt);
+      rig.hipR.rotation.z = THREE.MathUtils.damp(rig.hipR.rotation.z, -hipSpread, 14, safeDt);
       rig.kneeL.rotation.x = THREE.MathUtils.damp(rig.kneeL.rotation.x, kneeBend, 16, safeDt);
       rig.kneeR.rotation.x = THREE.MathUtils.damp(rig.kneeR.rotation.x, kneeBend, 16, safeDt);
-      rig.ankleL.rotation.x = THREE.MathUtils.damp(rig.ankleL.rotation.x, -0.15, 14, safeDt);
-      rig.ankleR.rotation.x = THREE.MathUtils.damp(rig.ankleR.rotation.x, -0.15, 14, safeDt);
+      rig.ankleL.rotation.x = THREE.MathUtils.damp(rig.ankleL.rotation.x, isMotorcycle ? -0.22 : -0.15, 14, safeDt);
+      rig.ankleR.rotation.x = THREE.MathUtils.damp(rig.ankleR.rotation.x, isMotorcycle ? -0.22 : -0.15, 14, safeDt);
 
-      const armReach = isAuto ? -0.95 : -0.82;
+      const armReach = isAuto ? -0.96 : isMotorcycle ? -0.88 : -0.78;
+      const shoulderAbduct = isAuto ? 0.24 : isMotorcycle ? 0.22 : 0.14;
+      const elbowFlex = isAuto ? -0.48 : isMotorcycle ? -0.4 : -0.46;
       rig.shoulderL.rotation.x = THREE.MathUtils.damp(
         rig.shoulderL.rotation.x,
-        armReach + steerYaw * 0.35,
+        armReach + steerYaw * 0.42,
         16,
         safeDt,
       );
       rig.shoulderR.rotation.x = THREE.MathUtils.damp(
         rig.shoulderR.rotation.x,
-        armReach - steerYaw * 0.35,
+        armReach - steerYaw * 0.42,
         16,
         safeDt,
       );
-      rig.shoulderL.rotation.z = THREE.MathUtils.damp(rig.shoulderL.rotation.z, 0.16, 14, safeDt);
-      rig.shoulderR.rotation.z = THREE.MathUtils.damp(rig.shoulderR.rotation.z, -0.16, 14, safeDt);
-      rig.elbowL.rotation.x = THREE.MathUtils.damp(rig.elbowL.rotation.x, -0.45, 16, safeDt);
-      rig.elbowR.rotation.x = THREE.MathUtils.damp(rig.elbowR.rotation.x, -0.45, 16, safeDt);
+      rig.shoulderL.rotation.z = THREE.MathUtils.damp(rig.shoulderL.rotation.z, shoulderAbduct, 14, safeDt);
+      rig.shoulderR.rotation.z = THREE.MathUtils.damp(rig.shoulderR.rotation.z, -shoulderAbduct, 14, safeDt);
+      rig.elbowL.rotation.x = THREE.MathUtils.damp(
+        rig.elbowL.rotation.x,
+        elbowFlex - Math.max(0, -seatedVehicle.steerNorm) * 0.14,
+        16,
+        safeDt,
+      );
+      rig.elbowR.rotation.x = THREE.MathUtils.damp(
+        rig.elbowR.rotation.x,
+        elbowFlex - Math.max(0, seatedVehicle.steerNorm) * 0.14,
+        16,
+        safeDt,
+      );
       rig.setHeldActionProp('none');
       rig.contactShadow.scale.setScalar(0.8);
       return;
@@ -303,6 +346,23 @@ export class ArjunAnimator {
     let ctxElL = elbowBendTarget + (wIdle * idleElbowFlex) - Math.max(0, -s) * 0.16 * movingFactor;
     let ctxElR = elbowBendTarget + (wIdle * idleElbowFlex) - Math.max(0, s) * 0.16 * movingFactor;
 
+    if (this.sustainedSeated && !isMoving) {
+      const relaxSway = Math.sin(this.idleTime * 0.55) * 0.14;
+      ctxPelvisY = 0.56 + breath * 0.004;
+      ctxSpineX = -0.05 + breath * 0.015;
+      ctxChestX = -0.03 + breath * 0.015;
+      ctxHeadY = relaxSway;
+      ctxHeadX = -0.04 + Math.sin(this.idleTime * 0.42) * 0.03;
+      ctxHipL = -1.18;
+      ctxHipR = -1.18;
+      ctxKneeL = 1.28;
+      ctxKneeR = 1.28;
+      ctxShL = -0.22;
+      ctxShR = -0.22;
+      ctxElL = -0.52;
+      ctxElR = -0.52;
+    }
+
     let desiredProp: 'none' | 'parcel' | 'chai' = 'none';
     if (cw > 0.02 && this.contextualAction) {
       const actionWave = Math.sin(this.idleTime * 5.2);
@@ -396,6 +456,8 @@ export class ArjunAnimator {
     // Left & Right Legs (Hip + Knee + Ankle plantar/dorsiflexion)
     rig.hipL.rotation.x = THREE.MathUtils.damp(rig.hipL.rotation.x, ctxHipL, 18, safeDt);
     rig.hipR.rotation.x = THREE.MathUtils.damp(rig.hipR.rotation.x, ctxHipR, 18, safeDt);
+    rig.hipL.rotation.z = THREE.MathUtils.damp(rig.hipL.rotation.z, 0, 14, safeDt);
+    rig.hipR.rotation.z = THREE.MathUtils.damp(rig.hipR.rotation.z, 0, 14, safeDt);
     rig.kneeL.rotation.x = THREE.MathUtils.damp(rig.kneeL.rotation.x, ctxKneeL, 18, safeDt);
     rig.kneeR.rotation.x = THREE.MathUtils.damp(rig.kneeR.rotation.x, ctxKneeR, 18, safeDt);
 

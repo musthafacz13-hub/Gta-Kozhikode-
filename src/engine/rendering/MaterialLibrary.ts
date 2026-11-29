@@ -17,7 +17,7 @@ export class MaterialLibrary {
   readonly seaWaterMat: THREE.MeshPhysicalMaterial;
   readonly tankWaterMat: THREE.MeshPhysicalMaterial;
 
-  readonly shopGlassNightMat: THREE.MeshPhysicalMaterial;
+  readonly shopGlassNightMat: THREE.MeshStandardMaterial;
   readonly streetLampBulbMat: THREE.MeshStandardMaterial;
   readonly vehicleHeadlampMat: THREE.MeshStandardMaterial;
 
@@ -46,7 +46,7 @@ export class MaterialLibrary {
   readonly parapetMat: THREE.MeshStandardMaterial;
   readonly teakWoodMat: THREE.MeshStandardMaterial;
   readonly waterTankMat: THREE.MeshStandardMaterial;
-  readonly curtainGlassMat: THREE.MeshPhysicalMaterial;
+  readonly curtainGlassMat: THREE.MeshStandardMaterial;
   readonly foliageShrubMat: THREE.MeshStandardMaterial;
   readonly rockLateriteMat: THREE.MeshStandardMaterial;
   readonly utilityPoleMat: THREE.MeshStandardMaterial;
@@ -172,12 +172,12 @@ export class MaterialLibrary {
       clearcoatRoughness: 0.08,
     });
 
-    this.shopGlassNightMat = new THREE.MeshPhysicalMaterial({
+    this.shopGlassNightMat = new THREE.MeshStandardMaterial({
       color: 0xfef3c7,
       emissive: 0xd97706,
       emissiveIntensity: 0.45,
-      roughness: 0.12,
-      clearcoat: 0.9,
+      roughness: 0.14,
+      metalness: 0.18,
     });
 
     this.streetLampBulbMat = new THREE.MeshStandardMaterial({
@@ -228,11 +228,10 @@ export class MaterialLibrary {
     this.parapetMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.85 });
     this.teakWoodMat = new THREE.MeshStandardMaterial({ color: 0x5c3317, roughness: 0.68 });
     this.waterTankMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.55 });
-    this.curtainGlassMat = new THREE.MeshPhysicalMaterial({
+    this.curtainGlassMat = new THREE.MeshStandardMaterial({
       color: 0x38bdf8,
       roughness: 0.14,
-      metalness: 0.28,
-      clearcoat: 0.9,
+      metalness: 0.38,
     });
     this.foliageShrubMat = new THREE.MeshStandardMaterial({ color: 0x2f7a32, roughness: 0.76, side: THREE.DoubleSide });
     this.rockLateriteMat = new THREE.MeshStandardMaterial({ color: 0x6b3a2b, roughness: 0.94 });

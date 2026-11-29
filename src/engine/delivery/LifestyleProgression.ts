@@ -1,10 +1,20 @@
 import type {
+  ActiveFavorState,
   CompletedDeliveryRecord,
+  LifestyleActivityId,
   LifestyleUpgradeId,
+  LocalFavorSpec,
   PlayerProgressionState,
   ReputationTier,
+  VehicleUpgradeId,
+  VehicleUpgradeMap,
+  WalletTransactionRecord,
 } from '../types.ts';
 import type { VehicleModelId } from '../world/VehicleVisualFactory.ts';
+import {
+  KOZHIKODE_LANDMARKS,
+  VEHICLE_UPGRADES_CATALOG,
+} from './LifestyleCatalog.ts';
 
 export interface LifestyleUpgradeSpec {
   id: LifestyleUpgradeId;
@@ -164,18 +174,26 @@ export function computeReputationTier(score: number): ReputationTier {
 
 export function createDefaultProgressionState(): PlayerProgressionState {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     walletBalanceInr: 250,
     totalEarnedInr: 0,
+    totalSpentInr: 0,
     completedDeliveries: 0,
     reputationScore: 10,
     reputationTier: 'Newcomer',
     bagEquipped: true,
     discoveredRestaurants: ['rest_westhill_chai'],
     discoveredDistricts: ['protagonist_home'],
+    discoveredLandmarks: ['landmark_west_hill_home'],
+    completedActivities: [],
     ownedVehicleModels: ['honda_activa'],
+    vehicleUpgrades: {},
     unlockedUpgrades: [],
+    completedFavors: [],
+    activeFavor: null,
     deliveryHistory: [],
+    transactions: [],
+    foodConsumedCount: 0,
     updatedAt: Date.now(),
   };
 }
@@ -206,8 +224,35 @@ export function sanitizeProgressionState(
       ) as LifestyleUpgradeId[])
     : [];
 
+  const sanitizedVehicleUpgrades: VehicleUpgradeMap = {};
+  if (raw.vehicleUpgrades && typeof raw.vehicleUpgrades === 'object') {
+    for (const model of owned) {
+      const list = raw.vehicleUpgrades[model];
+      if (Array.isArray(list)) {
+        const clean = [...new Set(
+          list.filter((uid) => VEHICLE_UPGRADES_CATALOG.some((spec) => spec.id === uid)),
+        )] as VehicleUpgradeId[];
+        if (clean.length > 0) {
+          sanitizedVehicleUpgrades[model] = clean;
+        }
+      }
+    }
+  }
+
+  const validLandmarks = Array.isArray(raw.discoveredLandmarks)
+    ? [...new Set(
+        raw.discoveredLandmarks.filter(
+          (id) => typeof id === 'string' && KOZHIKODE_LANDMARKS.some((l) => l.id === id),
+        ),
+      )]
+    : [...def.discoveredLandmarks];
+
+  const validActivities = Array.isArray(raw.completedActivities)
+    ? ([...new Set(raw.completedActivities.filter((id) => typeof id === 'string'))] as LifestyleActivityId[])
+    : [];
+
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     walletBalanceInr:
       typeof raw.walletBalanceInr === 'number' && Number.isFinite(raw.walletBalanceInr)
         ? Math.max(0, Math.round(raw.walletBalanceInr))
@@ -216,6 +261,10 @@ export function sanitizeProgressionState(
       typeof raw.totalEarnedInr === 'number' && Number.isFinite(raw.totalEarnedInr)
         ? Math.max(0, Math.round(raw.totalEarnedInr))
         : def.totalEarnedInr,
+    totalSpentInr:
+      typeof raw.totalSpentInr === 'number' && Number.isFinite(raw.totalSpentInr)
+        ? Math.max(0, Math.round(raw.totalSpentInr))
+        : 0,
     completedDeliveries:
       typeof raw.completedDeliveries === 'number' && Number.isFinite(raw.completedDeliveries)
         ? Math.max(0, Math.round(raw.completedDeliveries))
@@ -229,11 +278,28 @@ export function sanitizeProgressionState(
     discoveredDistricts: Array.isArray(raw.discoveredDistricts)
       ? [...new Set(raw.discoveredDistricts.filter((x) => typeof x === 'string'))]
       : [...def.discoveredDistricts],
+    discoveredLandmarks: validLandmarks,
+    completedActivities: validActivities,
     ownedVehicleModels: [...new Set(owned)],
+    vehicleUpgrades: sanitizedVehicleUpgrades,
     unlockedUpgrades: [...new Set(upgrades)],
+    completedFavors: Array.isArray(raw.completedFavors)
+      ? [...new Set(raw.completedFavors.filter((x) => typeof x === 'string'))]
+      : [],
+    activeFavor:
+      raw.activeFavor && typeof raw.activeFavor === 'object' && typeof raw.activeFavor.favorId === 'string'
+        ? raw.activeFavor
+        : null,
     deliveryHistory: Array.isArray(raw.deliveryHistory)
       ? raw.deliveryHistory.slice(0, 25)
       : [],
+    transactions: Array.isArray(raw.transactions)
+      ? raw.transactions.slice(0, 40)
+      : [],
+    foodConsumedCount:
+      typeof raw.foodConsumedCount === 'number' && Number.isFinite(raw.foodConsumedCount)
+        ? Math.max(0, Math.round(raw.foodConsumedCount))
+        : 0,
     updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : Date.now(),
   };
 }
@@ -246,13 +312,25 @@ export class LifestyleProgression {
   }
 
   getState(): PlayerProgressionState {
+    const clonedUpgrades: VehicleUpgradeMap = {};
+    for (const [k, v] of Object.entries(this.state.vehicleUpgrades)) {
+      if (Array.isArray(v)) {
+        clonedUpgrades[k as VehicleModelId] = [...v];
+      }
+    }
     return {
       ...this.state,
       discoveredRestaurants: [...this.state.discoveredRestaurants],
       discoveredDistricts: [...this.state.discoveredDistricts],
+      discoveredLandmarks: [...this.state.discoveredLandmarks],
+      completedActivities: [...this.state.completedActivities],
       ownedVehicleModels: [...this.state.ownedVehicleModels],
+      vehicleUpgrades: clonedUpgrades,
       unlockedUpgrades: [...this.state.unlockedUpgrades],
+      completedFavors: [...this.state.completedFavors],
+      activeFavor: this.state.activeFavor ? { ...this.state.activeFavor } : null,
       deliveryHistory: [...this.state.deliveryHistory],
+      transactions: [...this.state.transactions],
     };
   }
 
@@ -267,6 +345,10 @@ export class LifestyleProgression {
 
   hasUpgrade(id: LifestyleUpgradeId): boolean {
     return this.state.unlockedUpgrades.includes(id);
+  }
+
+  getVehicleUpgrades(modelId: VehicleModelId): VehicleUpgradeId[] {
+    return [...(this.state.vehicleUpgrades[modelId] ?? [])];
   }
 
   getTipBonusMultiplier(): number {
@@ -287,6 +369,75 @@ export class LifestyleProgression {
     return Math.max(0.25, 1 - Math.min(0.75, reduction));
   }
 
+  private pushTransaction(tx: Omit<WalletTransactionRecord, 'id'>): WalletTransactionRecord {
+    const entry: WalletTransactionRecord = {
+      ...tx,
+      id: `tx_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    };
+    this.state.transactions.unshift(entry);
+    if (this.state.transactions.length > 40) {
+      this.state.transactions.length = 40;
+    }
+    return entry;
+  }
+
+  spendCurrency(
+    amountInr: number,
+    category: WalletTransactionRecord['category'],
+    label: string,
+  ): { ok: boolean; reason: string; transaction?: WalletTransactionRecord } {
+    if (!Number.isFinite(amountInr) || amountInr <= 0) {
+      return { ok: false, reason: 'Invalid purchase amount' };
+    }
+    const cleanCost = Math.round(amountInr);
+    if (this.state.walletBalanceInr < cleanCost) {
+      return {
+        ok: false,
+        reason: `Insufficient balance: need ₹${cleanCost} (wallet ₹${this.state.walletBalanceInr})`,
+      };
+    }
+    this.state.walletBalanceInr -= cleanCost;
+    this.state.totalSpentInr += cleanCost;
+    const transaction = this.pushTransaction({
+      kind: 'spend',
+      category,
+      label,
+      amountInr: cleanCost,
+      balanceAfterInr: this.state.walletBalanceInr,
+      timestamp: Date.now(),
+    });
+    this.state.updatedAt = Date.now();
+    return { ok: true, reason: `Spent ₹${cleanCost} · ${label}`, transaction };
+  }
+
+  earnCurrency(
+    amountInr: number,
+    category: WalletTransactionRecord['category'],
+    label: string,
+    reputationGain = 0,
+  ): { ok: boolean; reason: string; transaction?: WalletTransactionRecord } {
+    if (!Number.isFinite(amountInr) || amountInr <= 0) {
+      return { ok: false, reason: 'Invalid earning amount' };
+    }
+    const cleanAmount = Math.round(amountInr);
+    this.state.walletBalanceInr += cleanAmount;
+    this.state.totalEarnedInr += cleanAmount;
+    if (reputationGain > 0) {
+      this.state.reputationScore += Math.round(reputationGain);
+      this.state.reputationTier = computeReputationTier(this.state.reputationScore);
+    }
+    const transaction = this.pushTransaction({
+      kind: 'earn',
+      category,
+      label,
+      amountInr: cleanAmount,
+      balanceAfterInr: this.state.walletBalanceInr,
+      timestamp: Date.now(),
+    });
+    this.state.updatedAt = Date.now();
+    return { ok: true, reason: `Earned ₹${cleanAmount} · ${label}`, transaction };
+  }
+
   discoverDistrict(districtId: string): boolean {
     if (!districtId || this.state.discoveredDistricts.includes(districtId)) return false;
     this.state.discoveredDistricts.push(districtId);
@@ -305,6 +456,30 @@ export class LifestyleProgression {
     return true;
   }
 
+  discoverLandmark(landmarkId: string): boolean {
+    if (!landmarkId || !KOZHIKODE_LANDMARKS.some((l) => l.id === landmarkId)) return false;
+    if (this.state.discoveredLandmarks.includes(landmarkId)) return false;
+    this.state.discoveredLandmarks.push(landmarkId);
+    this.state.reputationScore += 12;
+    this.state.reputationTier = computeReputationTier(this.state.reputationScore);
+    this.state.updatedAt = Date.now();
+    return true;
+  }
+
+  recordLifestyleActivity(activityId: LifestyleActivityId, bumpFoodCount = false): boolean {
+    if (bumpFoodCount) {
+      this.state.foodConsumedCount += 1;
+    }
+    const firstTime = !this.state.completedActivities.includes(activityId);
+    if (firstTime) {
+      this.state.completedActivities.push(activityId);
+      this.state.reputationScore += 8;
+      this.state.reputationTier = computeReputationTier(this.state.reputationScore);
+    }
+    this.state.updatedAt = Date.now();
+    return firstTime;
+  }
+
   recordCompletedDelivery(record: CompletedDeliveryRecord): void {
     this.state.walletBalanceInr += record.earnedInr;
     this.state.totalEarnedInr += record.earnedInr;
@@ -316,6 +491,14 @@ export class LifestyleProgression {
     if (this.state.deliveryHistory.length > 25) {
       this.state.deliveryHistory.length = 25;
     }
+    this.pushTransaction({
+      kind: 'earn',
+      category: 'delivery',
+      label: `${record.restaurantName} → ${record.customerName}`,
+      amountInr: record.earnedInr,
+      balanceAfterInr: this.state.walletBalanceInr,
+      timestamp: record.completedAt || Date.now(),
+    });
     if (!this.state.discoveredRestaurants.includes(record.restaurantId)) {
       this.state.discoveredRestaurants.push(record.restaurantId);
     }
@@ -330,13 +513,13 @@ export class LifestyleProgression {
     if (this.state.unlockedUpgrades.includes(upgradeId)) {
       return { ok: false, reason: `${spec.name} is already unlocked` };
     }
-    if (this.state.walletBalanceInr < spec.costInr) {
+    const spend = this.spendCurrency(spec.costInr, 'upgrade', spec.name);
+    if (!spend.ok) {
       return {
         ok: false,
         reason: `Need ₹${spec.costInr} (currently ₹${this.state.walletBalanceInr})`,
       };
     }
-    this.state.walletBalanceInr -= spec.costInr;
     this.state.unlockedUpgrades.push(upgradeId);
     if (upgradeId === 'tharavadu_comfort') {
       this.state.reputationScore += 20;
@@ -360,17 +543,107 @@ export class LifestyleProgression {
         reason: `Complete ${spec.requiredDeliveries} deliveries to unlock ${spec.name}`,
       };
     }
-    if (this.state.walletBalanceInr < spec.priceInr) {
+    const spend = this.spendCurrency(spec.priceInr, 'vehicle', `Purchased ${spec.name}`);
+    if (!spend.ok) {
       return {
         ok: false,
         reason: `Need ₹${spec.priceInr} (wallet ₹${this.state.walletBalanceInr})`,
       };
     }
-    this.state.walletBalanceInr -= spec.priceInr;
     this.state.ownedVehicleModels.push(modelId);
     this.state.reputationScore += 15;
     this.state.reputationTier = computeReputationTier(this.state.reputationScore);
     this.state.updatedAt = Date.now();
     return { ok: true, reason: `Purchased ${spec.name}!`, spec };
+  }
+
+  purchaseVehicleUpgrade(
+    modelId: VehicleModelId,
+    upgradeId: VehicleUpgradeId,
+  ): { ok: boolean; reason: string } {
+    if (!this.state.ownedVehicleModels.includes(modelId)) {
+      return { ok: false, reason: 'Own this vehicle in your Garage before upgrading it' };
+    }
+    const spec = VEHICLE_UPGRADES_CATALOG.find((u) => u.id === upgradeId);
+    if (!spec) {
+      return { ok: false, reason: 'Unknown vehicle upgrade' };
+    }
+    const existing = this.state.vehicleUpgrades[modelId] ?? [];
+    if (existing.includes(upgradeId)) {
+      return { ok: false, reason: `${spec.name} is already installed on this vehicle` };
+    }
+    const spend = this.spendCurrency(spec.costInr, 'upgrade', `${spec.shortLabel} (${modelId})`);
+    if (!spend.ok) {
+      return { ok: false, reason: spend.reason };
+    }
+    this.state.vehicleUpgrades[modelId] = [...existing, upgradeId];
+    this.recordLifestyleActivity('upgrade_vehicle', false);
+    this.state.updatedAt = Date.now();
+    return { ok: true, reason: `Installed ${spec.name} on your vehicle!` };
+  }
+
+  startFavor(spec: LocalFavorSpec): { ok: boolean; reason: string; activeFavor?: ActiveFavorState } {
+    if (this.state.activeFavor) {
+      return { ok: false, reason: `Finish or cancel "${this.state.activeFavor.description}" first` };
+    }
+    const activeFavor: ActiveFavorState = {
+      favorId: spec.id,
+      npcName: spec.npcName,
+      npcRole: spec.npcRole,
+      description: spec.requiredItemLabel,
+      targetPlaceName: spec.targetPlaceName,
+      completionPlaceName: spec.completionPlaceName,
+      targetX: spec.targetX,
+      targetZ: spec.targetZ,
+      completionX: spec.completionX,
+      completionZ: spec.completionZ,
+      rewardInr: spec.rewardInr,
+      stage: 'collect_or_visit',
+      startedAt: Date.now(),
+    };
+    this.state.activeFavor = activeFavor;
+    this.state.updatedAt = Date.now();
+    return { ok: true, reason: `Helping ${spec.npcName}: ${spec.targetPlaceName}`, activeFavor };
+  }
+
+  advanceFavorStage(): boolean {
+    if (!this.state.activeFavor || this.state.activeFavor.stage !== 'collect_or_visit') {
+      return false;
+    }
+    this.state.activeFavor = {
+      ...this.state.activeFavor,
+      stage: 'return_to_npc',
+    };
+    this.state.updatedAt = Date.now();
+    return true;
+  }
+
+  completeActiveFavor(reputationBonus = 25): { ok: boolean; reason: string; earnedInr?: number } {
+    const active = this.state.activeFavor;
+    if (!active) {
+      return { ok: false, reason: 'No active local favour' };
+    }
+    this.state.activeFavor = null;
+    if (!this.state.completedFavors.includes(active.favorId)) {
+      this.state.completedFavors.push(active.favorId);
+    }
+    this.earnCurrency(
+      active.rewardInr,
+      'favor',
+      `Local favour for ${active.npcName}`,
+      reputationBonus,
+    );
+    this.recordLifestyleActivity('complete_local_favor', false);
+    this.state.updatedAt = Date.now();
+    return {
+      ok: true,
+      reason: `Thank you from ${active.npcName}! +₹${active.rewardInr}`,
+      earnedInr: active.rewardInr,
+    };
+  }
+
+  abandonActiveFavor(): void {
+    this.state.activeFavor = null;
+    this.state.updatedAt = Date.now();
   }
 }

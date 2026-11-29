@@ -282,13 +282,12 @@ export function populateKozhikodePropsAndFoliage(
   busStop.rotation.y = -Math.PI / 2;
 
   const shelterSteelMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.35, metalness: 0.8 });
-  const shelterGlassMat = new THREE.MeshPhysicalMaterial({
+  const shelterGlassMat = new THREE.MeshStandardMaterial({
     color: 0xbae6fd,
-    roughness: 0.1,
-    metalness: 0.1,
+    roughness: 0.12,
+    metalness: 0.18,
     transparent: true,
     opacity: 0.45,
-    clearcoat: 1.0,
   });
 
   // Back wall frame + glass + cantilever roof + bench

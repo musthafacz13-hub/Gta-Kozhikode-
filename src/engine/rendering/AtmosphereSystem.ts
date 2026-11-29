@@ -10,6 +10,18 @@ const _sunColor = new THREE.Color();
 const _fogColor = new THREE.Color();
 const _hemiSky = new THREE.Color();
 const _hemiGround = new THREE.Color();
+const _sceneBgColor = new THREE.Color();
+const _cDayTop = new THREE.Color(0x1f5f9e);
+const _cDayMid = new THREE.Color(0x88bddc);
+const _cDayHorizon = new THREE.Color(0xcce2ec);
+const _cGoldTop = new THREE.Color(0x28568a);
+const _cGoldMid = new THREE.Color(0xd5a482);
+const _cGoldHorizon = new THREE.Color(0xf2be85);
+const _cSunDay = new THREE.Color(0xfff1d6);
+const _cSunGold = new THREE.Color(0xffb86b);
+const _cHemiDay = new THREE.Color(0x9fd3f7);
+const _cHemiGold = new THREE.Color(0xffcfa0);
+const _cHemiGroundDay = new THREE.Color(0x7d573e);
 
 export interface AtmosphereState {
   hours: number;
@@ -300,31 +312,31 @@ export class AtmosphereSystem {
 
     this.nightGlowFactor = THREE.MathUtils.clamp(nightWeight * 1.15 + goldenWeight * 0.25, 0, 1);
 
-    // Blend Sky Palette
-    _skyTop.setHex(0x091326).lerp(new THREE.Color(0x1f5f9e), daylight);
-    _skyMid.setHex(0x16253f).lerp(new THREE.Color(0x88bddc), daylight);
-    _skyHorizon.setHex(0x1e2c44).lerp(new THREE.Color(0xcce2ec), daylight);
+    // Blend Sky Palette (zero per-frame Color allocations)
+    _skyTop.setHex(0x091326).lerp(_cDayTop, daylight);
+    _skyMid.setHex(0x16253f).lerp(_cDayMid, daylight);
+    _skyHorizon.setHex(0x1e2c44).lerp(_cDayHorizon, daylight);
 
     if (goldenWeight > 0.01) {
-      _skyTop.lerp(new THREE.Color(0x28568a), goldenWeight * 0.7);
-      _skyMid.lerp(new THREE.Color(0xd5a482), goldenWeight * 0.55);
-      _skyHorizon.lerp(new THREE.Color(0xf2be85), goldenWeight * 0.92);
+      _skyTop.lerp(_cGoldTop, goldenWeight * 0.7);
+      _skyMid.lerp(_cGoldMid, goldenWeight * 0.55);
+      _skyHorizon.lerp(_cGoldHorizon, goldenWeight * 0.92);
     }
 
     _sunColor
       .setHex(0x8db2e0)
-      .lerp(new THREE.Color(0xfff1d6), daylight)
-      .lerp(new THREE.Color(0xffb86b), goldenWeight * 0.85);
+      .lerp(_cSunDay, daylight)
+      .lerp(_cSunGold, goldenWeight * 0.85);
 
     _fogColor.copy(_skyHorizon);
 
     _hemiSky
       .setHex(0x273c63)
-      .lerp(new THREE.Color(0x9fd3f7), daylight)
-      .lerp(new THREE.Color(0xffcfa0), goldenWeight * 0.35);
+      .lerp(_cHemiDay, daylight)
+      .lerp(_cHemiGold, goldenWeight * 0.35);
     _hemiGround
       .setHex(0x141821)
-      .lerp(new THREE.Color(0x7d573e), daylight);
+      .lerp(_cHemiGroundDay, daylight);
 
     this.skyUniforms.topColor.value.copy(_skyTop);
     this.skyUniforms.midColor.value.copy(_skyMid);
@@ -340,7 +352,10 @@ export class AtmosphereSystem {
     this.hemiLight.intensity = THREE.MathUtils.lerp(0.45, 0.95, daylight);
     this.bounceLight.intensity = THREE.MathUtils.lerp(0.2, 0.58, daylight);
 
-    scene.background = _fogColor.clone();
+    _sceneBgColor.copy(_fogColor);
+    if (scene.background !== _sceneBgColor) {
+      scene.background = _sceneBgColor;
+    }
     if (scene.fog instanceof THREE.FogExp2) {
       scene.fog.color.copy(_fogColor);
       const baseDensity = THREE.MathUtils.lerp(0.0046, 0.0028, daylight) + goldenWeight * 0.0008;

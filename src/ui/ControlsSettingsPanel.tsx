@@ -209,6 +209,60 @@ export function ControlsSettingsPanel({
         </div>
       </div>
 
+      {/* Vehicle Speed & Handling Section */}
+      <div className="kl-surface-panel rounded-xl p-4">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-semibold uppercase tracking-wider text-amber-300">
+            Vehicle Speed &amp; Handling
+          </span>
+          <span className="kl-tabular font-mono-tabular text-[11px] text-slate-400">
+            {settings.vehicleSpeedMode === 'arcade'
+              ? `ARCADE · UP TO ${settings.vehicleMaxSpeedKmh ?? 400} KM/H`
+              : 'REALISTIC CAPS'}
+          </span>
+        </div>
+
+        <div className="mt-2.5 grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => onUpdateSettings({ vehicleSpeedMode: 'realistic' })}
+            className={`kl-btn-tactile min-h-[38px] rounded-lg border px-2 text-xs font-semibold ${
+              (settings.vehicleSpeedMode ?? 'realistic') === 'realistic'
+                ? 'border-amber-400 bg-amber-500 text-slate-950'
+                : 'border-white/10 bg-slate-800 text-slate-200 hover:bg-slate-700'
+            }`}
+          >
+            Realistic (Traffic Scale)
+          </button>
+          <button
+            type="button"
+            onClick={() => onUpdateSettings({ vehicleSpeedMode: 'arcade' })}
+            className={`kl-btn-tactile min-h-[38px] rounded-lg border px-2 text-xs font-semibold ${
+              settings.vehicleSpeedMode === 'arcade'
+                ? 'border-amber-400 bg-amber-500 text-slate-950'
+                : 'border-white/10 bg-slate-800 text-slate-200 hover:bg-slate-700'
+            }`}
+          >
+            Arcade (Up to 400 km/h)
+          </button>
+        </div>
+
+        <div className="mt-3">
+          <ControlRangeSlider
+            label="Top Speed Limit"
+            display={`${settings.vehicleMaxSpeedKmh ?? 400} km/h`}
+            min={40}
+            max={400}
+            step={10}
+            value={settings.vehicleMaxSpeedKmh ?? 400}
+            onChange={(v) => onUpdateSettings({ vehicleMaxSpeedKmh: Math.round(v) })}
+          />
+          <div className="mt-1 text-[11px] text-slate-400">
+            Select Arcade mode to push cars, motorcycles, and heavy vehicles past street speed limits up to 400 km/h.
+          </div>
+        </div>
+      </div>
+
       {/* Accessibility & HUD Visibility */}
       <div className="kl-surface-panel rounded-xl p-4">
         <div className="text-xs font-semibold uppercase tracking-wider text-amber-300">
@@ -251,15 +305,15 @@ export function ControlsSettingsPanel({
           Desktop &amp; Touch Bindings
         </div>
         <div className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1.5 sm:grid-cols-3">
-          <div><span className="font-mono-tabular font-bold text-white">W/A/S/D</span> · Move</div>
+          <div><span className="font-mono-tabular font-bold text-white">W/A/S/D</span> · Move / Drive</div>
           <div><span className="font-mono-tabular font-bold text-white">Shift</span> · Sprint</div>
-          <div><span className="font-mono-tabular font-bold text-white">Space</span> · Jump</div>
-          <div><span className="font-mono-tabular font-bold text-white">E</span> · Interact</div>
+          <div><span className="font-mono-tabular font-bold text-white">Space</span> · Jump / Handbrake</div>
+          <div><span className="font-mono-tabular font-bold text-white">E</span> · Interact / Enter</div>
+          <div><span className="font-mono-tabular font-bold text-white">H</span> · Vehicle Horn</div>
           <div><span className="font-mono-tabular font-bold text-white">V</span> · Camera View</div>
           <div><span className="font-mono-tabular font-bold text-white">M</span> · World Map</div>
           <div><span className="font-mono-tabular font-bold text-white">Alt / C</span> · Walk</div>
           <div><span className="font-mono-tabular font-bold text-white">Esc</span> · Pause</div>
-          <div><span className="font-mono-tabular font-bold text-white">Mouse / Right</span> · Look</div>
         </div>
       </div>
     </div>

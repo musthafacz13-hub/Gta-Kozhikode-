@@ -9,12 +9,34 @@ import {
   getGroundHeightAt,
   type RoadCorridorSpec,
 } from './KozhikodeGeography.ts';
+import { KOZHIKODE_ROAD_NETWORK } from './RoadNetworkGraph.ts';
+import { SpatialHashGrid2D } from './SpatialHashGrid.ts';
 import {
   VEHICLE_BLUEPRINT_META,
   createVehicleModelLOD,
   type VehicleFleetCategory,
   type VehicleModelId,
 } from './VehicleVisualFactory.ts';
+
+const trafficColliderGridCache = new WeakMap<
+  StaticAabbCollider[],
+  { length: number; grid: SpatialHashGrid2D<StaticAabbCollider> }
+>();
+
+function getTrafficColliderGrid(colliders: StaticAabbCollider[]): SpatialHashGrid2D<StaticAabbCollider> {
+  let cached = trafficColliderGridCache.get(colliders);
+  if (!cached || cached.length !== colliders.length) {
+    const grid = cached?.grid ?? new SpatialHashGrid2D<StaticAabbCollider>(20);
+    grid.clear();
+    for (let i = 0; i < colliders.length; i++) {
+      const box = colliders[i];
+      grid.insertAabb(box.minX, box.minZ, box.maxX, box.maxZ, box);
+    }
+    cached = { length: colliders.length, grid };
+    trafficColliderGridCache.set(colliders, cached);
+  }
+  return cached.grid;
+}
 
 export interface TrafficHornEvent {
   vehicleId: string;
@@ -178,7 +200,11 @@ const ZONE_MODELS: Record<string, VehicleModelId[]> = {
   ],
 };
 
-function buildTrafficSegmentGraph(): RoadSegment[] {
+function hashNodeCell(cx: number, cz: number): number {
+  return ((cx + 32768) << 16) ^ ((cz + 32768) & 0xffff);
+}
+
+function buildTrafficSegmentGraph(): { segments: RoadSegment[]; urbanSegmentCount: number } {
   const nsRoads = KOZHIKODE_ROAD_CORRIDORS.filter((r) => r.axis === 'ns');
   const ewRoads = KOZHIKODE_ROAD_CORRIDORS.filter((r) => r.axis === 'ew');
 
@@ -215,7 +241,6 @@ function buildTrafficSegmentGraph(): RoadSegment[] {
 
       const sf = speedFactorForCorridor(road);
       if (road.axis === 'ns') {
-        // Southbound (+Z) and Northbound (-Z) directed segments
         segments.push({
           id: `${road.id}_s_${i}`,
           corridorId: road.id,
@@ -245,7 +270,6 @@ function buildTrafficSegmentGraph(): RoadSegment[] {
           nextSegments: [],
         });
       } else {
-        // Eastbound (+X) and Westbound (-X) directed segments
         segments.push({
           id: `${road.id}_e_${i}`,
           corridorId: road.id,
@@ -278,28 +302,122 @@ function buildTrafficSegmentGraph(): RoadSegment[] {
     }
   }
 
-  // Link outgoing segments at shared nodes (prevent instant 180 U-turns unless dead end)
+  const urbanSegmentCount = segments.length;
+
+  // Add wider Kozhikode District highway, coastal, and midland road edges (subdivided cleanly)
+  for (const edge of KOZHIKODE_ROAD_NETWORK.edges) {
+    if (edge.id.split('_j_').length >= 3) {
+      continue;
+    }
+    const a = KOZHIKODE_ROAD_NETWORK.nodes.get(edge.from);
+    const b = KOZHIKODE_ROAD_NETWORK.nodes.get(edge.to);
+    if (!a || !b) continue;
+
+    const dx = b.x - a.x;
+    const dz = b.z - a.z;
+    const totalLen = Math.hypot(dx, dz);
+    if (totalLen < 12) continue;
+
+    const tx = dx / totalLen;
+    const tz = dz / totalLen;
+    const steps = Math.max(1, Math.round(totalLen / 180));
+    const segLen = totalLen / steps;
+    const sf =
+      edge.highwayClass === 'NH'
+        ? 1.18
+        : edge.highwayClass === 'ghat'
+          ? 0.82
+          : edge.highwayClass === 'SH'
+            ? 1.04
+            : 0.94;
+
+    for (let s = 0; s < steps; s++) {
+      const t0 = s / steps;
+      const t1 = (s + 1) / steps;
+      const x0 = a.x + dx * t0;
+      const z0 = a.z + dz * t0;
+      const x1 = a.x + dx * t1;
+      const z1 = a.z + dz * t1;
+
+      segments.push({
+        id: `${edge.id}_f_${s}`,
+        corridorId: edge.id,
+        ax: x0,
+        az: z0,
+        bx: x1,
+        bz: z1,
+        tx,
+        tz,
+        length: segLen,
+        roadWidth: edge.widthWorld,
+        speedFactor: sf,
+        nextSegments: [],
+      });
+      segments.push({
+        id: `${edge.id}_r_${s}`,
+        corridorId: edge.id,
+        ax: x1,
+        az: z1,
+        bx: x0,
+        bz: z0,
+        tx: -tx,
+        tz: -tz,
+        length: segLen,
+        roadWidth: edge.widthWorld,
+        speedFactor: sf,
+        nextSegments: [],
+      });
+    }
+  }
+
+  // Index segment start nodes into spatial hash buckets for O(N) junction linking
+  const invCell = 1 / 4;
+  const startBuckets = new Map<number, number[]>();
   for (let i = 0; i < segments.length; i++) {
     const seg = segments[i];
+    const cx = Math.floor(seg.ax * invCell);
+    const cz = Math.floor(seg.az * invCell);
+    const key = hashNodeCell(cx, cz);
+    let bucket = startBuckets.get(key);
+    if (!bucket) {
+      bucket = [];
+      startBuckets.set(key, bucket);
+    }
+    bucket.push(i);
+  }
+
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    const cx = Math.floor(seg.bx * invCell);
+    const cz = Math.floor(seg.bz * invCell);
     const nonUturn: number[] = [];
     const fallbackUturn: number[] = [];
-    for (let j = 0; j < segments.length; j++) {
-      if (i === j) continue;
-      const cand = segments[j];
-      const dist = Math.hypot(seg.bx - cand.ax, seg.bz - cand.az);
-      if (dist < 1.5) {
-        const dot = seg.tx * cand.tx + seg.tz * cand.tz;
-        if (dot > -0.8) {
-          nonUturn.push(j);
-        } else {
-          fallbackUturn.push(j);
+
+    for (let ox = -1; ox <= 1; ox++) {
+      for (let oz = -1; oz <= 1; oz++) {
+        const bucket = startBuckets.get(hashNodeCell(cx + ox, cz + oz));
+        if (!bucket) continue;
+        for (let k = 0; k < bucket.length; k++) {
+          const j = bucket[k];
+          if (i === j) continue;
+          const cand = segments[j];
+          const dist = Math.hypot(seg.bx - cand.ax, seg.bz - cand.az);
+          if (dist < 2.2) {
+            const dot = seg.tx * cand.tx + seg.tz * cand.tz;
+            if (dot > -0.8) {
+              nonUturn.push(j);
+            } else {
+              fallbackUturn.push(j);
+            }
+          }
         }
       }
     }
+
     seg.nextSegments = nonUturn.length > 0 ? nonUturn : fallbackUturn;
   }
 
-  return segments;
+  return { segments, urbanSegmentCount };
 }
 
 function getTierVehicleBudget(tier: GraphicsPresetProfile['tier']): number {
@@ -319,6 +437,12 @@ export class TrafficSystem {
   readonly root = new THREE.Group();
   private readonly mats: MaterialLibrary;
   private readonly segments: RoadSegment[];
+  private readonly urbanSegmentCount: number;
+  private readonly segmentGrid = new SpatialHashGrid2D<number>(120);
+  private readonly segQueryOut: number[] = [];
+  private readonly vehicleGrid = new SpatialHashGrid2D<ActiveTrafficVehicle>(24);
+  private readonly vehicleQueryOut: ActiveTrafficVehicle[] = [];
+  private readonly colliderQueryOut: StaticAabbCollider[] = [];
   private readonly vehicles: ActiveTrafficVehicle[] = [];
   private activeTrafficCache: ActiveTrafficVehicle[] = [];
   private globalHornCooldownSec = 1.2;
@@ -327,7 +451,19 @@ export class TrafficSystem {
 
   constructor(mats: MaterialLibrary, preset: GraphicsPresetProfile) {
     this.mats = mats;
-    this.segments = buildTrafficSegmentGraph();
+    const built = buildTrafficSegmentGraph();
+    this.segments = built.segments;
+    this.urbanSegmentCount = built.urbanSegmentCount;
+    for (let i = 0; i < this.segments.length; i++) {
+      const s = this.segments[i];
+      this.segmentGrid.insertAabb(
+        Math.min(s.ax, s.bx),
+        Math.min(s.az, s.bz),
+        Math.max(s.ax, s.bx),
+        Math.max(s.az, s.bz),
+        i,
+      );
+    }
     this.targetCount = getTierVehicleBudget(preset.tier);
     this.spawnInitialFleet();
   }
@@ -477,8 +613,9 @@ export class TrafficSystem {
     ];
 
     const maxPool = 42;
+    const urbanSpan = Math.max(1, this.urbanSegmentCount);
     for (let i = 0; i < maxPool; i++) {
-      const segIdx = (i * 5 + 3) % this.segments.length;
+      const segIdx = (i * 5 + 3) % urbanSpan;
       const seg = this.segments[segIdx];
       const midX = (seg.ax + seg.bx) * 0.5;
       const midZ = (seg.az + seg.bz) * 0.5;
@@ -562,6 +699,64 @@ export class TrafficSystem {
     this.rebuildActiveTrafficCache();
   }
 
+  private tryRelocateVehicleNearFocus(
+    v: ActiveTrafficVehicle,
+    focusX: number,
+    focusZ: number,
+    slotIndex: number,
+    candidateSegs: number[],
+  ): boolean {
+    if (candidateSegs.length === 0) return false;
+    const baseIdx = (slotIndex * 3 + v.seed) % candidateSegs.length;
+
+    for (let attempt = 0; attempt < Math.min(8, candidateSegs.length); attempt++) {
+      const segIdx = candidateSegs[(baseIdx + attempt) % candidateSegs.length];
+      const seg = this.segments[segIdx];
+      const frac = 0.2 + (((v.seed + attempt * 17) % 60) / 100);
+      const distOnSeg = Math.min(seg.length - 6, Math.max(6, seg.length * frac));
+      const lx = seg.tz * v.laneOffset;
+      const lz = -seg.tx * v.laneOffset;
+      const wx = seg.ax + seg.tx * distOnSeg + lx;
+      const wz = seg.az + seg.tz * distOnSeg + lz;
+      const dSq = (wx - focusX) * (wx - focusX) + (wz - focusZ) * (wz - focusZ);
+      if (dSq < 36 * 36 || dSq > 245 * 245) continue;
+
+      let crowded = false;
+      for (let j = 0; j < this.vehicles.length; j++) {
+        const o = this.vehicles[j];
+        if (o === v || o.claimed || !o.lod.visible) continue;
+        const dx = o.x - wx;
+        const dz = o.z - wz;
+        if (dx * dx + dz * dz < 14 * 14) {
+          crowded = true;
+          break;
+        }
+      }
+      if (crowded) continue;
+
+      const wy = getGroundHeightAt(wx, wz);
+      const heading = Math.atan2(seg.tx, seg.tz);
+      v.segmentIndex = segIdx;
+      v.nextSegmentIndex =
+        seg.nextSegments.length > 0 ? seg.nextSegments[v.seed % seg.nextSegments.length] : segIdx;
+      v.distOnSeg = distOnSeg;
+      v.turning = false;
+      v.turnT = 0;
+      v.x = wx;
+      v.y = wy;
+      v.z = wz;
+      v.heading = heading;
+      v.speed = v.cruiseSpeedMps * 0.72;
+      v.queuedTimeSec = 0;
+      v.lod.position.set(wx, wy, wz);
+      v.lod.rotation.y = heading;
+      v.lod.visible = true;
+      return true;
+    }
+
+    return false;
+  }
+
   update(
     dt: number,
     focusX: number,
@@ -576,23 +771,43 @@ export class TrafficSystem {
     const safeDt = Math.min(dt, 0.05);
     this.globalHornCooldownSec = Math.max(0, this.globalHornCooldownSec - safeDt);
 
+    // Phase 10: Query road segments near focus once per frame for district-wide streaming traffic
+    let candidateSegsQueried = false;
+    this.vehicleGrid.clear();
+
     for (let i = 0; i < this.vehicles.length; i++) {
       const v = this.vehicles[i];
-      if (v.claimed) {
-        continue;
-      }
+      if (v.claimed) continue;
       if (i >= this.targetCount) {
         v.lod.visible = false;
         continue;
       }
 
-      const distToFocus = Math.hypot(v.x - focusX, v.z - focusZ);
-      // Lightweight distance throttling for distant vehicles
-      if (distToFocus > 260) {
-        v.lod.visible = false;
+      const dSq = (v.x - focusX) * (v.x - focusX) + (v.z - focusZ) * (v.z - focusZ);
+      if (dSq > 260 * 260) {
+        if (!candidateSegsQueried) {
+          this.segmentGrid.queryRadius(focusX, focusZ, 240, this.segQueryOut);
+          candidateSegsQueried = true;
+        }
+        if (!this.tryRelocateVehicleNearFocus(v, focusX, focusZ, i, this.segQueryOut)) {
+          v.lod.visible = false;
+          continue;
+        }
+      } else {
+        v.lod.visible = true;
+      }
+      this.vehicleGrid.insertPoint(v.x, v.z, Math.max(2, v.length * 0.5), v);
+    }
+
+    const colliderGrid = colliders.length > 16 ? getTrafficColliderGrid(colliders) : null;
+
+    for (let i = 0; i < this.vehicles.length; i++) {
+      const v = this.vehicles[i];
+      if (v.claimed || i >= this.targetCount || !v.lod.visible) {
         continue;
       }
-      v.lod.visible = true;
+
+      const distToFocus = Math.hypot(v.x - focusX, v.z - focusZ);
       v.hornCooldownSec = Math.max(0, v.hornCooldownSec - safeDt);
 
       const seg = this.segments[v.segmentIndex];
@@ -612,11 +827,11 @@ export class TrafficSystem {
         }
       }
 
-      // Lead vehicle spacing check along same direction
-      for (let j = 0; j < this.vehicles.length; j++) {
-        if (i === j || j >= this.targetCount) continue;
-        const other = this.vehicles[j];
-        if (other.claimed || !other.lod.visible) continue;
+      // Lead vehicle spacing check along same direction (spatial-hash indexed)
+      const nearbyVehicles = this.vehicleGrid.queryRadius(v.x, v.z, 22, this.vehicleQueryOut);
+      for (let j = 0; j < nearbyVehicles.length; j++) {
+        const other = nearbyVehicles[j];
+        if (other === v || other.claimed || !other.lod.visible) continue;
         const dx = other.x - v.x;
         const dz = other.z - v.z;
         const dSq = dx * dx + dz * dz;
@@ -646,7 +861,7 @@ export class TrafficSystem {
           const pv = extraVehicles[k];
           const dx = pv.x - v.x;
           const dz = pv.z - v.z;
-          if (dx * dx + dz * dz > 440) continue;
+          if (Math.abs(dx) > 21 || Math.abs(dz) > 21 || dx * dx + dz * dz > 440) continue;
           const forwardDist = dx * fwdX + dz * fwdZ;
           if (forwardDist <= 0.2) continue;
           const sideDist = Math.abs(dx * fwdZ - dz * fwdX);
@@ -672,6 +887,7 @@ export class TrafficSystem {
           const ped = pedestrians[p];
           const dx = ped.x - v.x;
           const dz = ped.z - v.z;
+          if (Math.abs(dx) > 12 || Math.abs(dz) > 12) continue;
           const forwardDist = dx * fwdX + dz * fwdZ;
           if (forwardDist > 0.3 && forwardDist < v.length * 0.5 + 5.5) {
             const sideDist = Math.abs(dx * fwdZ - dz * fwdX);
@@ -685,23 +901,28 @@ export class TrafficSystem {
         if (playerPos) {
           const dx = playerPos.x - v.x;
           const dz = playerPos.z - v.z;
-          const forwardDist = dx * fwdX + dz * fwdZ;
-          if (forwardDist > 0.3 && forwardDist < v.length * 0.5 + 6.5) {
-            const sideDist = Math.abs(dx * fwdZ - dz * fwdX);
-            if (sideDist < v.width * 0.5 + 0.9) {
-              desiredSpeed = 0;
-              obstacleAhead = true;
+          if (Math.abs(dx) <= 13 && Math.abs(dz) <= 13) {
+            const forwardDist = dx * fwdX + dz * fwdZ;
+            if (forwardDist > 0.3 && forwardDist < v.length * 0.5 + 6.5) {
+              const sideDist = Math.abs(dx * fwdZ - dz * fwdX);
+              if (sideDist < v.width * 0.5 + 0.9) {
+                desiredSpeed = 0;
+                obstacleAhead = true;
+              }
             }
           }
         }
       }
 
-      // Static building collider lookahead safety
+      // Static building collider lookahead safety (spatial-hash indexed)
       if (colliders.length > 0 && distToFocus < 140) {
         const probeX = v.x + fwdX * (v.length * 0.5 + 2.5);
         const probeZ = v.z + fwdZ * (v.length * 0.5 + 2.5);
-        for (let c = 0; c < colliders.length; c++) {
-          const col = colliders[c];
+        const cols = colliderGrid
+          ? colliderGrid.queryRadius(probeX, probeZ, 4.5, this.colliderQueryOut)
+          : colliders;
+        for (let c = 0; c < cols.length; c++) {
+          const col = cols[c];
           if (
             probeX > col.minX - 0.5 &&
             probeX < col.maxX + 0.5 &&

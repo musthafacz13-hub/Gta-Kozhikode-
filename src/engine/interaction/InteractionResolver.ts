@@ -11,6 +11,7 @@ export type InteractionActionKind =
   | 'use_shop'
   | 'drink_tea'
   | 'sit'
+  | 'stand_up'
   | 'interact';
 
 export interface ContextualInteractionTarget {
@@ -53,6 +54,21 @@ export interface NearbyDeliveryDropoffCandidate {
   distanceMeters: number;
 }
 
+export interface NearbyBenchCandidate {
+  id: string;
+  name: string;
+  isBeachSunset: boolean;
+  distanceMeters: number;
+}
+
+export interface NearbyVendorCandidate {
+  id: string;
+  name: string;
+  malayalamName: string;
+  specialty: string;
+  distanceMeters: number;
+}
+
 export interface ResolveInteractionInput {
   nearbyBuilding: NearbyBuildingSummary | null;
   nearHome: boolean;
@@ -62,6 +78,10 @@ export interface ResolveInteractionInput {
   nearbyDeliveryPickup?: NearbyDeliveryPickupCandidate | null;
   nearbyDeliveryDropoff?: NearbyDeliveryDropoffCandidate | null;
   isDriving?: boolean;
+  isSeated?: boolean;
+  seatedBenchName?: string | null;
+  nearbyBench?: NearbyBenchCandidate | null;
+  nearbyVendor?: NearbyVendorCandidate | null;
 }
 
 /**
@@ -81,10 +101,24 @@ export function resolveContextualInteraction(
     nearbyDeliveryPickup,
     nearbyDeliveryDropoff,
     isDriving,
+    isSeated,
+    seatedBenchName,
+    nearbyBench,
+    nearbyVendor,
   } = input;
 
   if (isDriving) {
     return null;
+  }
+
+  if (isSeated) {
+    return {
+      id: 'seated_bench',
+      kind: 'stand_up',
+      actionLabel: 'Stand Up',
+      targetName: seatedBenchName || 'Promenade Bench',
+      distanceMeters: 0,
+    };
   }
 
   if (nearbyDeliveryDropoff) {
@@ -122,6 +156,33 @@ export function resolveContextualInteraction(
     };
   }
 
+  if (
+    nearbyVendor &&
+    (!nearbyBuilding || nearbyVendor.distanceMeters <= nearbyBuilding.distanceMeters + 0.5)
+  ) {
+    return {
+      id: nearbyVendor.id,
+      kind: 'use_shop',
+      actionLabel: 'Visit Stall',
+      targetName: nearbyVendor.name,
+      malayalamName: nearbyVendor.malayalamName,
+      distanceMeters: nearbyVendor.distanceMeters,
+    };
+  }
+
+  if (
+    nearbyBench &&
+    (!nearbyBuilding || nearbyBench.distanceMeters <= nearbyBuilding.distanceMeters)
+  ) {
+    return {
+      id: nearbyBench.id,
+      kind: 'sit',
+      actionLabel: nearbyBench.isBeachSunset ? 'Sit & Watch Sunset' : 'Sit on Bench',
+      targetName: nearbyBench.name,
+      distanceMeters: nearbyBench.distanceMeters,
+    };
+  }
+
   if (nearbyBuilding) {
     const isHome = nearbyBuilding.ownershipStatus === 'protagonist_home';
     const isTeaShop = nearbyBuilding.futureHooks.businessTag === 'chai_peedika_kerala';
@@ -149,10 +210,33 @@ export function resolveContextualInteraction(
     }
 
     if (nearbyBuilding.category === 'commercial') {
+      const isDiningArch =
+        nearbyBuilding.archetype === 'restaurant' ||
+        nearbyBuilding.archetype === 'bakery';
+      if (nearbyBuilding.interiorEligible) {
+        return {
+          id: nearbyBuilding.id,
+          kind: 'use_shop',
+          actionLabel: 'Use Shop',
+          targetName: nearbyBuilding.name,
+          malayalamName: nearbyBuilding.malayalamName,
+          distanceMeters: nearbyBuilding.distanceMeters,
+        };
+      }
+      if (isDiningArch) {
+        return {
+          id: nearbyBuilding.id,
+          kind: 'use_shop',
+          actionLabel: 'Browse Menu',
+          targetName: nearbyBuilding.name,
+          malayalamName: nearbyBuilding.malayalamName,
+          distanceMeters: nearbyBuilding.distanceMeters,
+        };
+      }
       return {
         id: nearbyBuilding.id,
-        kind: nearbyBuilding.interiorEligible ? 'use_shop' : 'open_door',
-        actionLabel: nearbyBuilding.interiorEligible ? 'Use Shop' : 'Open Door',
+        kind: 'open_door',
+        actionLabel: 'Open Door',
         targetName: nearbyBuilding.name,
         malayalamName: nearbyBuilding.malayalamName,
         distanceMeters: nearbyBuilding.distanceMeters,

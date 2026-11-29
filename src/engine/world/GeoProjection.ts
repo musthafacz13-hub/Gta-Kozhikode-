@@ -102,6 +102,29 @@ export function getCoastlineXAtZ(z: number): number {
   return -68;
 }
 
+/**
+ * Returns the walkable sandy-shore west boundary along Kozhikode Beach & South Beach.
+ * Smoothly tapers outside downtown ([-220, 240]) into a continuous 22m sandy beach margin
+ * along the entire Kozhikode district coastline so walking north/south never hits an invisible wall.
+ */
+export function getWalkableShoreXAtZ(z: number): number {
+  const coastEdgeSand = getCoastlineXAtZ(z) - 22;
+  if (z >= -220 && z <= 240) {
+    return -94.5;
+  }
+  if (z < -220 && z > -270) {
+    const t = (-220 - z) / 50;
+    const s = t * t * (3 - 2 * t);
+    return -94.5 + (coastEdgeSand - -94.5) * s;
+  }
+  if (z > 240 && z < 290) {
+    const t = (z - 240) / 50;
+    const s = t * t * (3 - 2 * t);
+    return -94.5 + (coastEdgeSand - -94.5) * s;
+  }
+  return coastEdgeSand;
+}
+
 export function getBiomeAtWorld(x: number, z: number): KozhikodeBiomeType {
   const coastX = getCoastlineXAtZ(z);
   const distFromCoast = x - coastX;
@@ -120,22 +143,42 @@ export function getBiomeAtWorld(x: number, z: number): KozhikodeBiomeType {
   return 'midland';
 }
 
+function smoothstep01(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
 /**
  * Computes continuous terrain height across Kozhikode District biomes.
- * Preserves Phase 1/2 downtown flat urban blocks & seawall while introducing rising laterite hills
- * and Western Ghats slopes (Thamarassery Churam / Kakkayam) in the east.
+ * Preserves Phase 1/2 downtown flat urban blocks & seawall while smoothly blending into
+ * laterite midland hills and Western Ghats slopes (Thamarassery Churam / Kakkayam) with zero seams.
  */
 export function getHighlandElevationAt(x: number, z: number): number {
-  const biome = getBiomeAtWorld(x, z);
-  if (biome === 'coastal' || biome === 'urban') {
+  const coastX = getCoastlineXAtZ(z);
+  const distFromCoast = x - coastX;
+
+  // Smooth fade-in past coastal strip (140m -> 240m inland)
+  const coastWeight = smoothstep01(140, 240, distFromCoast);
+  // Smooth fade-in outside core flat urban box (x in [-20..750], z in [-480..480])
+  const urbanOutX = x < -20 ? (-20 - x) : x > 750 ? (x - 750) : 0;
+  const urbanOutZ = z < -480 ? (-480 - z) : z > 480 ? (z - 480) : 0;
+  const urbanExitWeight = smoothstep01(0, 90, Math.hypot(urbanOutX, urbanOutZ));
+
+  const midlandBlend = coastWeight * urbanExitWeight;
+  if (midlandBlend <= 0.0001) {
     return 0;
   }
-  if (biome === 'midland') {
-    // Gentle laterite terrain undulation away from major road beds
-    return Math.max(0, Math.sin(x * 0.004) * Math.cos(z * 0.004) * 2.2 + 1.1);
-  }
-  // Highland Western Ghats elevation rise toward Thamarassery Churam (x ~ 2644, z ~ -2698) & Thusharagiri
-  const eastProgress = Math.max(0, (x - 1600) / 1400);
-  const ridge = Math.sin(x * 0.0032) * Math.cos(z * 0.0032) * 8;
-  return Math.min(72, eastProgress * 46 + Math.max(0, ridge));
+
+  const midlandUndulation = Math.max(0, Math.sin(x * 0.004) * Math.cos(z * 0.004) * 2.2 + 1.1);
+
+  // Smooth highland foothills rise toward Thamarassery Churam & Kakkayam Dam
+  const eastBlend = smoothstep01(1520, 1780, x);
+  const northEastBlend = smoothstep01(1220, 1450, x) * smoothstep01(-2000, -2250, z);
+  const highlandBlend = Math.max(eastBlend, northEastBlend);
+
+  const eastProgress = Math.max(0, (x - 1520) / 1480);
+  const ridge = Math.max(0, Math.sin(x * 0.0032) * Math.cos(z * 0.0032) * 8);
+  const highlandHeight = Math.min(72, eastProgress * 46 + ridge);
+
+  return midlandBlend * midlandUndulation + highlandBlend * highlandHeight;
 }

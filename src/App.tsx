@@ -61,7 +61,14 @@ const INITIAL_SNAPSHOT: EngineHudSnapshot = {
   gazetteerCount: KOZHIKODE_GAZETTEER_PLACES.length,
   nearHome: false,
   homeDistanceMeters: 141,
+  isSeated: false,
+  seatedBenchName: null,
+  watchingSunset: false,
+  nearbyBench: null,
+  nearbyVendor: null,
   nearbyBuilding: null,
+  activeShopMenu: null,
+  activeDialogue: null,
   activeDestination: null,
   vehicle: null,
   delivery: {
@@ -98,6 +105,8 @@ const INITIAL_SNAPSHOT: EngineHudSnapshot = {
   settings: createDefaultSettings(),
   metrics: {
     fps: 0,
+    minFps: 0,
+    avgFrameMs: 0,
     cpuFrameMsP50: 0,
     cpuFrameMsP95: 0,
     lastStepMs: 0,
@@ -107,6 +116,10 @@ const INITIAL_SNAPSHOT: EngineHudSnapshot = {
     textures: 0,
     jsHeapMb: null,
     activeFixedSteps: 0,
+    activeNpcs: 0,
+    activeVehicles: 0,
+    resolutionScale: 1,
+    deviceProfile: 'desktop_standard',
   },
   slots: [],
   lastError: null,
@@ -287,6 +300,24 @@ function GameShell() {
             engineRef.current?.input.triggerAction('jump', true);
             engineRef.current?.input.triggerAction('jump', false);
           }}
+          onPurchaseShopItem={(sourceId, itemId) =>
+            engineRef.current?.purchaseShopItem(sourceId, itemId) ?? {
+              ok: false,
+              reason: 'Unavailable',
+            }
+          }
+          onCloseShopMenu={() => engineRef.current?.closeShopMenu()}
+          onToggleSunsetView={() => engineRef.current?.toggleSunsetView()}
+          onStandUpFromBench={() => engineRef.current?.standUpFromBench()}
+          onAcceptFavor={() =>
+            engineRef.current?.acceptOfferedFavor() ?? { ok: false, reason: 'Unavailable' }
+          }
+          onCompleteFavor={() =>
+            engineRef.current?.completeNearbyFavor() ?? { ok: false, reason: 'Unavailable' }
+          }
+          onAbandonFavor={() => engineRef.current?.abandonActiveFavor()}
+          onFocusFavor={() => engineRef.current?.focusFavorWaypoint()}
+          onDismissDialogue={() => engineRef.current?.dismissDialogue()}
         />
       )}
 
@@ -314,6 +345,12 @@ function GameShell() {
           }
           onSummonVehicle={(id) =>
             engineRef.current?.summonOwnedVehicle(id) ?? { ok: false, reason: 'Unavailable' }
+          }
+          onPurchaseVehicleUpgrade={(modelId, upgradeId) =>
+            engineRef.current?.purchaseVehicleUpgrade(modelId, upgradeId) ?? {
+              ok: false,
+              reason: 'Unavailable',
+            }
           }
           onToggleDeliveryBag={(eq) => engineRef.current?.toggleDeliveryBag(eq)}
           onUiClick={() => engineRef.current?.audio.playUiSound('ui_click')}

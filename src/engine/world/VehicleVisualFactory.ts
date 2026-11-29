@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { VehicleAudioKind } from '../audio/AudioTypes.ts';
 import type { MaterialLibrary } from '../rendering/MaterialLibrary.ts';
+import { mergeGroupStaticMeshes } from './MeshMergeUtils.ts';
 
 export type VehicleModelId =
   | 'maruti_swift'
@@ -331,20 +332,21 @@ const sharedMaterials = {
   chromeMat: new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.2, metalness: 0.92 }),
   blackTrimMat: new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.65, metalness: 0.15 }),
   darkChassisMat: new THREE.MeshStandardMaterial({ color: 0x1f2937, roughness: 0.72, metalness: 0.25 }),
-  glassMat: new THREE.MeshPhysicalMaterial({ color: 0x0f172a, roughness: 0.08, metalness: 0.18, clearcoat: 1.0 }),
-  clearGlassMat: new THREE.MeshPhysicalMaterial({
-    color: 0xe0f2fe,
+  glassMat: new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.1, metalness: 0.28 }),
+  clearGlassMat: new THREE.MeshStandardMaterial({
+    color: 0xdbeafe,
     roughness: 0.08,
+    metalness: 0.12,
     transparent: true,
-    opacity: 0.56,
-    clearcoat: 1.0,
+    opacity: 0.4,
+    depthWrite: false,
   }),
   tailLampMat: new THREE.MeshStandardMaterial({ color: 0xdc2626, emissive: 0x991b1b, emissiveIntensity: 0.65 }),
-  yellowTaxiMat: new THREE.MeshPhysicalMaterial({ color: 0xf59e0b, roughness: 0.26, metalness: 0.15, clearcoat: 0.85 }),
+  yellowTaxiMat: new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.24, metalness: 0.22 }),
   canopyMat: new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.85 }),
-  ksrtcRedMat: new THREE.MeshPhysicalMaterial({ color: 0xb91c1c, roughness: 0.28, metalness: 0.18, clearcoat: 0.8 }),
+  ksrtcRedMat: new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.26, metalness: 0.24 }),
   ksrtcYellowMat: new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.35 }),
-  creamMat: new THREE.MeshPhysicalMaterial({ color: 0xfef3c7, roughness: 0.35, clearcoat: 0.6 }),
+  creamMat: new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.32, metalness: 0.08 }),
   saddleBrownMat: new THREE.MeshStandardMaterial({ color: 0x5c3317, roughness: 0.72 }),
   riderShirtMat: new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.8 }),
   riderSkinMat: new THREE.MeshStandardMaterial({ color: 0x8d5524, roughness: 0.72 }),
@@ -353,15 +355,14 @@ const sharedMaterials = {
   deliveryAmberTrimMat: new THREE.MeshStandardMaterial({ color: 0xfbbf24, roughness: 0.32, metalness: 0.15 }),
 };
 
-const bodyPaintCache = new Map<number, THREE.MeshPhysicalMaterial>();
-function getBodyPaintMat(colorHex: number): THREE.MeshPhysicalMaterial {
+const bodyPaintCache = new Map<number, THREE.MeshStandardMaterial>();
+function getBodyPaintMat(colorHex: number): THREE.MeshStandardMaterial {
   let mat = bodyPaintCache.get(colorHex);
   if (!mat) {
-    mat = new THREE.MeshPhysicalMaterial({
+    mat = new THREE.MeshStandardMaterial({
       color: colorHex,
       roughness: 0.24,
-      metalness: 0.34,
-      clearcoat: 0.9,
+      metalness: 0.38,
     });
     bodyPaintCache.set(colorHex, mat);
   }
@@ -370,8 +371,10 @@ function getBodyPaintMat(colorHex: number): THREE.MeshPhysicalMaterial {
 
 const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
 const unitCylGeo = new THREE.CylinderGeometry(0.5, 0.5, 1, 12);
+const steeringRimGeo = new THREE.TorusGeometry(1, 0.13, 6, 16);
 unitBoxGeo.userData.shared = true;
 unitCylGeo.userData.shared = true;
+steeringRimGeo.userData.shared = true;
 
 function addPart(
   parent: THREE.Object3D,
@@ -418,13 +421,52 @@ function addCylPart(
   return mesh;
 }
 
+function buildSteeringWheel(radius: number, columnTiltRad = -0.34): THREE.Group {
+  const column = new THREE.Group();
+  column.rotation.x = columnTiltRad;
+  column.userData.noMerge = true;
+
+  const wheel = new THREE.Group();
+  wheel.name = 'steering_wheel_rotor';
+  wheel.userData.noMerge = true;
+
+  const rim = new THREE.Mesh(steeringRimGeo, sharedMaterials.blackTrimMat);
+  rim.scale.set(radius, radius, radius);
+  rim.castShadow = false;
+  wheel.add(rim);
+
+  // Top 12-o'clock center marker for unmistakable visual rotation from chase cam
+  addPart(
+    wheel,
+    sharedMaterials.deliveryAmberTrimMat,
+    radius * 0.24,
+    radius * 0.28,
+    radius * 0.3,
+    0,
+    radius * 0.96,
+    0,
+    0,
+    0,
+    0,
+    false,
+  );
+  // Center hub & 3 spokes
+  addCylPart(wheel, sharedMaterials.darkChassisMat, radius * 0.28, radius * 0.22, 0, 0, 0, Math.PI / 2);
+  addPart(wheel, sharedMaterials.rimMat, radius * 1.78, radius * 0.16, radius * 0.12, 0, 0, 0, 0, 0, 0, false);
+  addPart(wheel, sharedMaterials.rimMat, radius * 0.18, radius * 0.9, radius * 0.12, 0, -radius * 0.45, 0, 0, 0, 0, false);
+
+  column.add(wheel);
+  return column;
+}
+
 function buildWheel(radius: number, width: number): THREE.Group {
   const wheel = new THREE.Group();
   wheel.rotation.order = 'YXZ';
+  wheel.userData.noMerge = true;
   const tire = new THREE.Mesh(unitCylGeo, sharedMaterials.tireMat);
   tire.scale.set(radius * 2, width, radius * 2);
   tire.rotation.z = Math.PI / 2;
-  tire.castShadow = true;
+  tire.castShadow = false;
   const rim = new THREE.Mesh(unitCylGeo, sharedMaterials.rimMat);
   rim.scale.set(radius * 1.14, width + 0.02, radius * 1.14);
   rim.rotation.z = Math.PI / 2;
@@ -466,10 +508,40 @@ function wrapWithLod(
     modelId?: VehicleModelId;
     colorHex?: number;
     frontWheels?: THREE.Object3D[];
+    bodyGroup?: THREE.Object3D | null;
+    chassisGroup?: THREE.Object3D | null;
+    steeringWheelGroup?: THREE.Object3D | null;
+    handlebarGroup?: THREE.Object3D | null;
+    steeringMechanism?: 'handlebar' | 'steering_wheel' | 'tiller';
     npcDriverGroup?: THREE.Group | null;
     deliveryBoxGroup?: THREE.Group | null;
   },
 ): THREE.LOD {
+  for (let i = 0; i < wheels.length; i++) {
+    wheels[i].userData.noMerge = true;
+  }
+  if (metaExtras?.chassisGroup) {
+    metaExtras.chassisGroup.userData.noMerge = true;
+  }
+  if (metaExtras?.bodyGroup) {
+    metaExtras.bodyGroup.userData.noMerge = true;
+  }
+  if (metaExtras?.steeringWheelGroup) {
+    metaExtras.steeringWheelGroup.userData.noMerge = true;
+  }
+  if (metaExtras?.handlebarGroup) {
+    metaExtras.handlebarGroup.userData.noMerge = true;
+  }
+  if (metaExtras?.npcDriverGroup) {
+    metaExtras.npcDriverGroup.userData.noMerge = true;
+  }
+  if (metaExtras?.deliveryBoxGroup) {
+    metaExtras.deliveryBoxGroup.userData.noMerge = true;
+  }
+  if (detailed instanceof THREE.Group) {
+    mergeGroupStaticMeshes(detailed, { namePrefix: 'vehicle' });
+  }
+
   const lod = new THREE.LOD();
   lod.addLevel(detailed, 0);
 
@@ -479,7 +551,11 @@ function wrapWithLod(
   lod.addLevel(proxy, lodMidDist);
   lod.userData.wheels = wheels;
   lod.userData.frontWheels = metaExtras?.frontWheels ?? [];
-  lod.userData.bodyGroup = detailed;
+  lod.userData.bodyGroup = metaExtras?.bodyGroup ?? metaExtras?.chassisGroup ?? detailed;
+  lod.userData.chassisGroup = metaExtras?.chassisGroup ?? metaExtras?.bodyGroup ?? detailed;
+  lod.userData.steeringWheelGroup = metaExtras?.steeringWheelGroup ?? null;
+  lod.userData.handlebarGroup = metaExtras?.handlebarGroup ?? null;
+  lod.userData.steeringMechanism = metaExtras?.steeringMechanism ?? 'steering_wheel';
   lod.userData.modelId = metaExtras?.modelId;
   lod.userData.colorHex = metaExtras?.colorHex ?? proxyColor;
   lod.userData.npcDriverGroup = metaExtras?.npcDriverGroup ?? null;
@@ -502,6 +578,10 @@ function buildHatchbackOrSuv(
 ): THREE.LOD {
   const meta = VEHICLE_BLUEPRINT_META[modelId];
   const car = new THREE.Group();
+  const chassisGroup = new THREE.Group();
+  chassisGroup.userData.noMerge = true;
+  car.add(chassisGroup);
+
   const bodyMat = getBodyPaintMat(colorHex);
   const wheels: THREE.Object3D[] = [];
 
@@ -518,16 +598,15 @@ function buildHatchbackOrSuv(
   const bodyW = meta.width;
   const len = meta.length;
 
-  // Lower body shell + front hood section (distinct hood overhang & slope)
+  // Lower body shell + front hood section
   const hoodLen = isWagonR ? len * 0.22 : isAlto ? len * 0.25 : isSwift ? len * 0.28 : len * 0.3;
   const mainLen = len - hoodLen * 0.35;
-  addPart(car, bodyMat, bodyW, lowerH, mainLen, 0, groundClr + lowerH * 0.5, -hoodLen * 0.18);
+  addPart(chassisGroup, bodyMat, bodyW, lowerH, mainLen, 0, groundClr + lowerH * 0.5, -hoodLen * 0.18);
 
-  // Sloped distinctive hood per model
   const hoodSlope = isSwift ? 0.14 : isCreta ? 0.05 : isWagonR ? 0.18 : 0.11;
   const hoodHeight = isSuv ? lowerH * 0.88 : isWagonR ? lowerH * 0.8 : lowerH * 0.78;
   addPart(
-    car,
+    chassisGroup,
     bodyMat,
     bodyW * 0.96,
     hoodHeight,
@@ -539,20 +618,19 @@ function buildHatchbackOrSuv(
   );
 
   // Front & rear bumpers + SUV cladding
-  addPart(car, sharedMaterials.blackTrimMat, bodyW * 0.99, 0.18, 0.16, 0, groundClr + 0.08, len * 0.5 + 0.01);
-  addPart(car, sharedMaterials.blackTrimMat, bodyW * 0.99, 0.18, 0.16, 0, groundClr + 0.08, -len * 0.5 - 0.01);
+  addPart(chassisGroup, sharedMaterials.blackTrimMat, bodyW * 0.99, 0.18, 0.16, 0, groundClr + 0.08, len * 0.5 + 0.01);
+  addPart(chassisGroup, sharedMaterials.blackTrimMat, bodyW * 0.99, 0.18, 0.16, 0, groundClr + 0.08, -len * 0.5 - 0.01);
   if (isSuv) {
-    // Cladding side skirts & silver skid plate
     for (const sx of [-bodyW * 0.49, bodyW * 0.49]) {
-      addPart(car, sharedMaterials.blackTrimMat, 0.06, 0.15, len * 0.86, sx, groundClr + 0.07, 0);
+      addPart(chassisGroup, sharedMaterials.blackTrimMat, 0.06, 0.15, len * 0.86, sx, groundClr + 0.07, 0);
     }
-    addPart(car, sharedMaterials.rimMat, bodyW * 0.55, 0.11, 0.12, 0, groundClr + 0.05, len * 0.5 + 0.05);
+    addPart(chassisGroup, sharedMaterials.rimMat, bodyW * 0.55, 0.11, 0.12, 0, groundClr + 0.05, len * 0.5 + 0.05);
   }
 
   // Distinct radiator grille
   const grilleW = modelId === 'maruti_baleno' || modelId === 'hyundai_i20' ? bodyW * 0.64 : bodyW * 0.52;
   addPart(
-    car,
+    chassisGroup,
     isNexon ? sharedMaterials.chromeMat : sharedMaterials.blackTrimMat,
     grilleW,
     isSuv ? 0.28 : 0.2,
@@ -562,62 +640,85 @@ function buildHatchbackOrSuv(
     len * 0.5 + 0.02,
   );
 
-  // Greenhouse / Cabin (Swift has curved floating-pillar rear slope; WagonR has tall boxy cabin; Nexon has coupe rear taper)
+  // Cabin structural pillars, dark interior seats & translucent windows so RHD steering wheel is visible
   const cabLen = isWagonR ? len * 0.64 : isCreta ? len * 0.58 : isSwift ? len * 0.54 : len * 0.56;
   const cabZ = isWagonR ? -0.18 : isSwift ? -0.26 : -0.22;
   const cabW = isWagonR ? bodyW * 0.9 : bodyW * 0.86;
-  addPart(car, sharedMaterials.glassMat, cabW, greenhouseH, cabLen, 0, groundClr + lowerH + greenhouseH * 0.46, cabZ);
+  const sillY = groundClr + lowerH;
+
+  // Interior dashboard + RHD seatback/headrest + side A/C/B pillars
+  addPart(chassisGroup, sharedMaterials.darkChassisMat, cabW * 0.9, 0.22, 0.28, 0, sillY + 0.08, cabZ + cabLen * 0.34, 0, 0, 0, false);
+  for (const sx of [-cabW * 0.24, cabW * 0.24]) {
+    addPart(chassisGroup, sharedMaterials.darkChassisMat, 0.34, greenhouseH * 0.58, 0.12, sx, sillY + 0.24, cabZ - 0.05, 0.14, 0, 0, false);
+  }
+  for (const px of [-cabW * 0.46, cabW * 0.46]) {
+    addPart(chassisGroup, sharedMaterials.blackTrimMat, 0.07, greenhouseH, 0.12, px, sillY + greenhouseH * 0.46, cabZ + cabLen * 0.42, -0.35, 0, 0, false);
+    addPart(chassisGroup, sharedMaterials.blackTrimMat, 0.09, greenhouseH, 0.14, px, sillY + greenhouseH * 0.46, cabZ - cabLen * 0.42, 0.25, 0, 0, false);
+  }
+  // Translucent cabin glazing shell
+  addPart(chassisGroup, sharedMaterials.clearGlassMat, cabW, greenhouseH * 0.94, cabLen, 0, sillY + greenhouseH * 0.46, cabZ, 0, 0, 0, false);
 
   // Sloped windshield + rear hatch glass wedge
   const wsH = greenhouseH * 0.95;
   addPart(
-    car,
+    chassisGroup,
     sharedMaterials.clearGlassMat,
     cabW * 0.96,
     wsH,
-    0.1,
+    0.08,
     0,
-    groundClr + lowerH + wsH * 0.44,
+    sillY + wsH * 0.44,
     cabZ + cabLen * 0.52,
     isWagonR ? -0.34 : -0.58,
+    0,
+    0,
+    false,
   );
   addPart(
-    car,
-    sharedMaterials.glassMat,
+    chassisGroup,
+    sharedMaterials.clearGlassMat,
     cabW * 0.94,
     wsH * 0.92,
-    0.12,
+    0.09,
     0,
-    groundClr + lowerH + wsH * 0.42,
+    sillY + wsH * 0.42,
     cabZ - cabLen * 0.51,
     isNexon ? 0.62 : isCreta ? 0.24 : isWagonR ? 0.16 : 0.48,
+    0,
+    0,
+    false,
   );
+
+  // RHD Steering Wheel Assembly (located on driver right side -X behind dashboard)
+  const steeringColumn = buildSteeringWheel(isSuv ? 0.18 : 0.165, -0.32);
+  steeringColumn.position.set(isSuv ? -0.38 : -0.35, sillY + 0.24, cabZ + cabLen * 0.25);
+  chassisGroup.add(steeringColumn);
+  const steeringWheelGroup = steeringColumn.children[0] ?? steeringColumn;
 
   // Roof cap + model-specific roof features
   const roofMat = isNexon || modelId === 'hyundai_i20' ? sharedMaterials.blackTrimMat : bodyMat;
-  addPart(car, roofMat, cabW * 0.96, 0.09, cabLen * 0.9, 0, groundClr + lowerH + greenhouseH, cabZ);
+  addPart(chassisGroup, roofMat, cabW * 0.96, 0.09, cabLen * 0.9, 0, sillY + greenhouseH, cabZ);
   if (isCreta) {
-    // Dual silver SUV roof rails
     for (const rx of [-cabW * 0.4, cabW * 0.4]) {
-      addPart(car, sharedMaterials.rimMat, 0.06, 0.07, cabLen * 0.82, rx, groundClr + lowerH + greenhouseH + 0.07, cabZ, 0, 0, 0, false);
+      addPart(chassisGroup, sharedMaterials.rimMat, 0.06, 0.07, cabLen * 0.82, rx, sillY + greenhouseH + 0.07, cabZ, 0, 0, 0, false);
     }
   }
   if (isNexon) {
-    // Signature Tata Nexon rising ivory/silver beltline stripe
     for (const sx of [-bodyW * 0.46, bodyW * 0.46]) {
-      addPart(car, sharedMaterials.chromeMat, 0.04, 0.07, cabLen * 1.05, sx, groundClr + lowerH + 0.02, cabZ, -0.05, 0, 0, false);
+      addPart(chassisGroup, sharedMaterials.chromeMat, 0.04, 0.07, cabLen * 1.05, sx, sillY + 0.02, cabZ, -0.05, 0, 0, false);
     }
   }
 
   // Headlamps + Taillamps
   for (const hx of [-bodyW * 0.35, bodyW * 0.35]) {
-    addPart(car, mats.vehicleHeadlampMat, 0.26, 0.13, 0.08, hx, groundClr + lowerH * 0.62, len * 0.5 + 0.02, 0, 0, 0, false);
-    addPart(car, sharedMaterials.tailLampMat, 0.24, 0.12, 0.08, hx, groundClr + lowerH * 0.66, -len * 0.5 - 0.02, 0, 0, 0, false);
-    // Side wing mirrors
-    addPart(car, bodyMat, 0.14, 0.1, 0.14, hx * 1.48, groundClr + lowerH + 0.08, cabZ + cabLen * 0.36, 0, 0, 0, false);
+    addPart(chassisGroup, mats.vehicleHeadlampMat, 0.26, 0.13, 0.08, hx, groundClr + lowerH * 0.62, len * 0.5 + 0.02, 0, 0, 0, false);
+    addPart(chassisGroup, sharedMaterials.tailLampMat, 0.24, 0.12, 0.08, hx, groundClr + lowerH * 0.66, -len * 0.5 - 0.02, 0, 0, 0, false);
+    addPart(chassisGroup, bodyMat, 0.14, 0.1, 0.14, hx * 1.48, sillY + 0.08, cabZ + cabLen * 0.36, 0, 0, 0, false);
   }
 
-  // Wheels
+  mergeGroupStaticMeshes(chassisGroup, { namePrefix: 'car_chassis' });
+
+  // Grounded wheels (kept separate from sprung chassisGroup)
   const wbZ = len * 0.32;
   const wxOff = bodyW * 0.48;
   for (const [wx, wz] of [[-wxOff, wbZ], [wxOff, wbZ], [-wxOff, -wbZ], [wxOff, -wbZ]]) {
@@ -631,6 +732,10 @@ function buildHatchbackOrSuv(
     modelId,
     colorHex,
     frontWheels: wheels.slice(0, 2),
+    bodyGroup: chassisGroup,
+    chassisGroup,
+    steeringWheelGroup,
+    steeringMechanism: 'steering_wheel',
   });
 }
 
@@ -643,49 +748,71 @@ function buildTwoWheeler(
 ): THREE.LOD {
   const meta = VEHICLE_BLUEPRINT_META[modelId];
   const bike = new THREE.Group();
+  const chassisGroup = new THREE.Group();
+  chassisGroup.userData.noMerge = true;
+  bike.add(chassisGroup);
+
+  const handlebarGroup = new THREE.Group();
+  handlebarGroup.rotation.order = 'YXZ';
+  handlebarGroup.userData.noMerge = true;
+
   const bodyMat = getBodyPaintMat(colorHex);
   const wheels: THREE.Object3D[] = [];
   let npcDriverGroup: THREE.Group | null = null;
+  let deliveryBoxGroup: THREE.Group;
 
   if (modelId === 'suzuki_access_125' || modelId === 'honda_activa') {
     const isAccess = modelId === 'suzuki_access_125';
     const seatMat = isAccess ? sharedMaterials.saddleBrownMat : sharedMaterials.blackTrimMat;
-    // Step-through deck
-    addPart(bike, sharedMaterials.blackTrimMat, 0.4, 0.11, 0.78, 0, 0.28, 0.02);
-    // Rear body fairing
-    addPart(bike, bodyMat, isAccess ? 0.44 : 0.48, 0.4, 0.72, 0, 0.52, -0.34);
-    // Seat
-    addPart(bike, seatMat, 0.34, 0.13, 0.68, 0, 0.76, -0.28);
-    // Front leg apron (Access 125 has distinct curvy retro upright apron + chrome headlamp bezel; Activa is sharper angled)
-    addPart(bike, bodyMat, isAccess ? 0.38 : 0.42, 0.66, 0.22, 0, 0.6, 0.42, isAccess ? -0.14 : -0.24);
+    // Step-through deck & sprung rear fairing
+    addPart(chassisGroup, sharedMaterials.blackTrimMat, 0.4, 0.11, 0.78, 0, 0.28, 0.02);
+    addPart(chassisGroup, bodyMat, isAccess ? 0.44 : 0.48, 0.4, 0.72, 0, 0.52, -0.34);
+    addPart(chassisGroup, seatMat, 0.34, 0.13, 0.68, 0, 0.76, -0.28);
+    addPart(chassisGroup, bodyMat, isAccess ? 0.38 : 0.42, 0.58, 0.22, 0, 0.56, 0.41, isAccess ? -0.14 : -0.22);
     if (isAccess) {
-      // Chrome front fender & rear grab rail
-      addPart(bike, sharedMaterials.chromeMat, 0.16, 0.1, 0.32, 0, 0.36, 0.56, 0.2);
-      addPart(bike, sharedMaterials.chromeMat, 0.32, 0.05, 0.16, 0, 0.8, -0.7, 0, 0, 0, false);
+      addPart(chassisGroup, sharedMaterials.chromeMat, 0.32, 0.05, 0.16, 0, 0.8, -0.7, 0, 0, 0, false);
     }
-    // Handlebar cowl + mirrors
-    addPart(bike, bodyMat, 0.44, 0.16, 0.22, 0, 1.0, 0.4, -0.12);
-    addCylPart(bike, sharedMaterials.chromeMat, 0.025, 0.62, 0, 1.0, 0.38, 0, 0, Math.PI / 2);
-    // Headlamp + tail lamp
+    addPart(chassisGroup, sharedMaterials.tailLampMat, 0.16, 0.1, 0.06, 0, 0.66, -0.72, 0, 0, 0, false);
+    if (!isAccess) {
+      addCylPart(chassisGroup, mats.vehicleHeadlampMat, 0.09, 0.08, 0, 0.74, 0.52, Math.PI / 2);
+    }
+
+    // Pivoting Front Fork + Handlebar + Grips + Mirrors + Front Wheel assembly
+    const pivotY = 0.76;
+    const pivotZ = 0.48;
+    handlebarGroup.position.set(0, pivotY, pivotZ);
+    addCylPart(handlebarGroup, sharedMaterials.darkChassisMat, 0.032, 0.56, 0, -0.28, 0.04, -0.15);
+    addPart(handlebarGroup, bodyMat, 0.44, 0.16, 0.22, 0, 0.24, -0.06, -0.12);
+    addCylPart(handlebarGroup, sharedMaterials.chromeMat, 0.026, 0.64, 0, 0.24, -0.09, 0, 0, Math.PI / 2);
+    for (const gx of [-0.31, 0.31]) {
+      addCylPart(handlebarGroup, sharedMaterials.blackTrimMat, 0.032, 0.14, gx, 0.24, -0.09, 0, 0, Math.PI / 2);
+      // Bar mirrors
+      addCylPart(handlebarGroup, sharedMaterials.chromeMat, 0.012, 0.14, gx * 0.82, 0.34, -0.08, 0, 0, gx > 0 ? -0.25 : 0.25);
+      addPart(handlebarGroup, sharedMaterials.blackTrimMat, 0.11, 0.07, 0.03, gx * 0.9, 0.41, -0.08, 0, 0, 0, false);
+    }
     if (isAccess) {
-      addCylPart(bike, sharedMaterials.chromeMat, 0.095, 0.07, 0, 1.0, 0.5, Math.PI / 2);
+      addPart(handlebarGroup, sharedMaterials.chromeMat, 0.16, 0.1, 0.32, 0, 0.36 - pivotY, 0.56 - pivotZ, 0.2);
+      addCylPart(handlebarGroup, sharedMaterials.chromeMat, 0.095, 0.07, 0, 0.24, 0.02, Math.PI / 2);
+      addCylPart(handlebarGroup, mats.vehicleHeadlampMat, 0.078, 0.08, 0, 0.24, 0.05, Math.PI / 2);
     }
-    addCylPart(bike, mats.vehicleHeadlampMat, isAccess ? 0.078 : 0.09, 0.08, 0, isAccess ? 1.0 : 0.74, isAccess ? 0.53 : 0.52, Math.PI / 2);
-    addPart(bike, sharedMaterials.tailLampMat, 0.16, 0.1, 0.06, 0, 0.66, -0.72, 0, 0, 0, false);
 
     const fw = buildWheel(0.21, 0.1);
-    fw.position.set(0, 0.21, 0.56);
+    fw.position.set(0, 0.21 - pivotY, 0.56 - pivotZ);
     const rw = buildWheel(0.21, 0.11);
     rw.position.set(0, 0.21, -0.52);
-    bike.add(fw, rw);
+
+    handlebarGroup.add(fw);
+    mergeGroupStaticMeshes(handlebarGroup, { namePrefix: 'scooter_steer' });
+    bike.add(handlebarGroup, rw);
     wheels.push(fw, rw);
-    if (withDriver) npcDriverGroup = addSeatedRider(bike, 0.84, -0.22, 0.12);
+    if (withDriver) {
+      npcDriverGroup = addSeatedRider(chassisGroup, 0.84, -0.22, 0.12);
+    }
   } else {
     const isEnfield = modelId === 'royal_enfield';
     const isYamaha = modelId === 'yamaha_fz';
-    // Engine block + chassis frame
     addPart(
-      bike,
+      chassisGroup,
       isEnfield ? sharedMaterials.chromeMat : sharedMaterials.darkChassisMat,
       isEnfield ? 0.38 : 0.34,
       0.38,
@@ -694,24 +821,22 @@ function buildTwoWheeler(
       0.44,
       0.04,
     );
-    // Fuel Tank (Enfield teardrop/classic, Yamaha muscular shrouds, Hero slim commuter tank)
     if (isEnfield) {
-      addCylPart(bike, bodyMat, 0.19, 0.56, 0, 0.83, 0.22, Math.PI / 2);
-      addPart(bike, sharedMaterials.chromeMat, 0.4, 0.05, 0.35, 0, 0.83, 0.22, 0, 0, 0, false);
+      addCylPart(chassisGroup, bodyMat, 0.19, 0.56, 0, 0.83, 0.22, Math.PI / 2);
+      addPart(chassisGroup, sharedMaterials.chromeMat, 0.4, 0.05, 0.35, 0, 0.83, 0.22, 0, 0, 0, false);
     } else if (isYamaha) {
-      addPart(bike, bodyMat, 0.46, 0.3, 0.56, 0, 0.84, 0.24, -0.1);
-      addPart(bike, sharedMaterials.blackTrimMat, 0.48, 0.16, 0.36, 0, 0.68, 0.28, 0.2);
+      addPart(chassisGroup, bodyMat, 0.46, 0.3, 0.56, 0, 0.84, 0.24, -0.1);
+      addPart(chassisGroup, sharedMaterials.blackTrimMat, 0.48, 0.16, 0.36, 0, 0.68, 0.28, 0.2);
     } else {
-      addPart(bike, bodyMat, 0.32, 0.24, 0.56, 0, 0.82, 0.22);
+      addPart(chassisGroup, bodyMat, 0.32, 0.24, 0.56, 0, 0.82, 0.22);
     }
 
-    // Seat (Enfield brown sprung seat / Yamaha split / Hero flat commuter)
     if (isYamaha) {
-      addPart(bike, sharedMaterials.blackTrimMat, 0.28, 0.13, 0.38, 0, 0.77, -0.22);
-      addPart(bike, sharedMaterials.blackTrimMat, 0.24, 0.13, 0.34, 0, 0.87, -0.54, 0.15);
+      addPart(chassisGroup, sharedMaterials.blackTrimMat, 0.28, 0.13, 0.38, 0, 0.77, -0.22);
+      addPart(chassisGroup, sharedMaterials.blackTrimMat, 0.24, 0.13, 0.34, 0, 0.87, -0.54, 0.15);
     } else {
       addPart(
-        bike,
+        chassisGroup,
         isEnfield ? sharedMaterials.saddleBrownMat : sharedMaterials.blackTrimMat,
         0.3,
         0.13,
@@ -722,38 +847,54 @@ function buildTwoWheeler(
       );
     }
 
-    // Front forks & handlebar
-    for (const fx of [-0.09, 0.09]) {
-      addCylPart(bike, sharedMaterials.chromeMat, 0.025, 0.72, fx, 0.6, 0.55, -0.35);
-    }
-    addCylPart(bike, sharedMaterials.chromeMat, 0.026, isEnfield ? 0.76 : 0.68, 0, 1.02, 0.46, 0, 0, Math.PI / 2);
-
-    // Exhaust(s) — Enfield long chrome pea-shooter, Yamaha stubby fat exhaust
     if (isEnfield) {
-      addCylPart(bike, sharedMaterials.chromeMat, 0.048, 1.05, 0.22, 0.3, -0.24, Math.PI / 2);
-      addCylPart(bike, sharedMaterials.chromeMat, 0.042, 0.95, -0.22, 0.3, -0.26, Math.PI / 2);
+      addCylPart(chassisGroup, sharedMaterials.chromeMat, 0.048, 1.05, 0.22, 0.3, -0.24, Math.PI / 2);
+      addCylPart(chassisGroup, sharedMaterials.chromeMat, 0.042, 0.95, -0.22, 0.3, -0.26, Math.PI / 2);
     } else if (isYamaha) {
-      addCylPart(bike, sharedMaterials.blackTrimMat, 0.065, 0.55, 0.22, 0.34, -0.34, Math.PI / 2 - 0.16);
+      addCylPart(chassisGroup, sharedMaterials.blackTrimMat, 0.065, 0.55, 0.22, 0.34, -0.34, Math.PI / 2 - 0.16);
     } else {
-      addCylPart(bike, sharedMaterials.blackTrimMat, 0.042, 0.82, 0.2, 0.31, -0.3, Math.PI / 2);
+      addCylPart(chassisGroup, sharedMaterials.blackTrimMat, 0.042, 0.82, 0.2, 0.31, -0.3, Math.PI / 2);
     }
+    addPart(chassisGroup, sharedMaterials.tailLampMat, 0.14, 0.08, 0.06, 0, 0.82, -0.76, 0, 0, 0, false);
 
-    // Headlamp + tail lamp
-    addCylPart(bike, sharedMaterials.chromeMat, isEnfield ? 0.11 : 0.095, 0.09, 0, 0.92, 0.62, Math.PI / 2);
-    addCylPart(bike, mats.vehicleHeadlampMat, isEnfield ? 0.095 : 0.08, 0.095, 0, 0.92, 0.64, Math.PI / 2);
-    addPart(bike, sharedMaterials.tailLampMat, 0.14, 0.08, 0.06, 0, 0.82, -0.76, 0, 0, 0, false);
+    // Pivoting Motorcycle Fork + Handlebar + Grips + Mirrors + Headlamp + Front Wheel
+    const pivotY = 0.78;
+    const pivotZ = 0.54;
+    handlebarGroup.position.set(0, pivotY, pivotZ);
+    for (const fx of [-0.09, 0.09]) {
+      addCylPart(handlebarGroup, sharedMaterials.chromeMat, 0.025, 0.72, fx, 0.6 - pivotY, 0.55 - pivotZ, -0.35);
+    }
+    const barW = isEnfield ? 0.78 : 0.7;
+    addCylPart(handlebarGroup, sharedMaterials.chromeMat, 0.026, barW, 0, 1.02 - pivotY, 0.46 - pivotZ, 0, 0, Math.PI / 2);
+    for (const gx of [-barW * 0.47, barW * 0.47]) {
+      addCylPart(handlebarGroup, sharedMaterials.blackTrimMat, 0.032, 0.14, gx, 1.02 - pivotY, 0.46 - pivotZ, 0, 0, Math.PI / 2);
+      addCylPart(handlebarGroup, sharedMaterials.chromeMat, 0.012, 0.14, gx * 0.82, 1.12 - pivotY, 0.46 - pivotZ, 0, 0, gx > 0 ? -0.25 : 0.25);
+      addPart(handlebarGroup, sharedMaterials.blackTrimMat, 0.11, 0.065, 0.03, gx * 0.9, 1.19 - pivotY, 0.46 - pivotZ, 0, 0, 0, false);
+    }
+    addPart(handlebarGroup, sharedMaterials.darkChassisMat, 0.16, 0.06, 0.09, 0, 1.0 - pivotY, 0.54 - pivotZ, -0.35, 0, 0, false);
+    addCylPart(handlebarGroup, sharedMaterials.chromeMat, isEnfield ? 0.11 : 0.095, 0.09, 0, 0.92 - pivotY, 0.62 - pivotZ, Math.PI / 2);
+    addCylPart(handlebarGroup, mats.vehicleHeadlampMat, isEnfield ? 0.095 : 0.08, 0.095, 0, 0.92 - pivotY, 0.64 - pivotZ, Math.PI / 2);
 
     const fw = buildWheel(meta.wheelRadius, isYamaha ? 0.11 : 0.09);
-    fw.position.set(0, meta.wheelRadius, 0.68);
+    fw.position.set(0, meta.wheelRadius - pivotY, 0.68 - pivotZ);
     const rw = buildWheel(meta.wheelRadius, isYamaha ? 0.15 : 0.11);
     rw.position.set(0, meta.wheelRadius, -0.64);
-    bike.add(fw, rw);
+
+    handlebarGroup.add(fw);
+    mergeGroupStaticMeshes(handlebarGroup, { namePrefix: 'bike_steer' });
+    bike.add(handlebarGroup, rw);
     wheels.push(fw, rw);
-    if (withDriver) npcDriverGroup = addSeatedRider(bike, 0.83, -0.24, isYamaha ? 0.28 : 0.14);
+    if (withDriver) {
+      npcDriverGroup = addSeatedRider(chassisGroup, 0.83, -0.24, isYamaha ? 0.28 : 0.14);
+    }
   }
 
-  // Composite Rear Pillion Thermal Delivery Box (visible when delivery carrier is active)
-  const deliveryBoxGroup = new THREE.Group();
+  // Rear wheel mudguard / number plate mount as 4th direct LOD0 part on bike
+  const rearGuardGroup = new THREE.Group();
+  addPart(rearGuardGroup, sharedMaterials.blackTrimMat, 0.17, 0.14, 0.04, 0, 0.42, -0.82, 0.25, 0, 0, false);
+  bike.add(rearGuardGroup);
+
+  deliveryBoxGroup = new THREE.Group();
   const isScooter = modelId === 'suzuki_access_125' || modelId === 'honda_activa';
   const rackBaseY = isScooter ? 0.83 : modelId === 'yamaha_fz' ? 0.94 : 0.84;
   addPart(deliveryBoxGroup, sharedMaterials.blackTrimMat, 0.38, 0.03, 0.36, 0, rackBaseY, -0.56);
@@ -763,12 +904,19 @@ function buildTwoWheeler(
   addPart(deliveryBoxGroup, sharedMaterials.deliveryAmberTrimMat, 0.015, 0.05, 0.26, -0.185, rackBaseY + 0.18, -0.56, 0, 0, 0, false);
   addPart(deliveryBoxGroup, sharedMaterials.deliveryAmberTrimMat, 0.015, 0.05, 0.26, 0.185, rackBaseY + 0.18, -0.56, 0, 0, 0, false);
   deliveryBoxGroup.visible = false;
-  bike.add(deliveryBoxGroup);
+  deliveryBoxGroup.userData.noMerge = true;
+  chassisGroup.add(deliveryBoxGroup);
+
+  mergeGroupStaticMeshes(chassisGroup, { namePrefix: 'two_wheeler_chassis' });
 
   return wrapWithLod(bike, [meta.width, meta.height, meta.length], colorHex, lodDist, wheels, {
     modelId,
     colorHex,
     frontWheels: wheels.slice(0, 1),
+    bodyGroup: bike,
+    chassisGroup,
+    handlebarGroup,
+    steeringMechanism: 'handlebar',
     npcDriverGroup,
     deliveryBoxGroup,
   });
@@ -786,39 +934,69 @@ function buildBusOrCommercial(
 
   if (modelId === 'auto_rickshaw') {
     const auto = new THREE.Group();
-    addPart(auto, sharedMaterials.yellowTaxiMat, 1.32, 0.72, 1.45, 0, 0.58, -0.35);
-    addPart(auto, sharedMaterials.blackTrimMat, 1.06, 0.76, 0.85, 0, 0.62, 0.76);
-    addPart(auto, sharedMaterials.yellowTaxiMat, 0.62, 0.68, 0.35, 0, 0.58, 1.24);
-    addPart(auto, sharedMaterials.clearGlassMat, 1.02, 0.62, 0.06, 0, 1.22, 0.92, -0.32);
-    addPart(auto, sharedMaterials.canopyMat, 1.34, 0.16, 2.05, 0, 1.62, -0.05);
+    const chassisGroup = new THREE.Group();
+    chassisGroup.userData.noMerge = true;
+    auto.add(chassisGroup);
+
+    addPart(chassisGroup, sharedMaterials.yellowTaxiMat, 1.32, 0.72, 1.45, 0, 0.58, -0.35);
+    addPart(chassisGroup, sharedMaterials.blackTrimMat, 1.06, 0.76, 0.85, 0, 0.62, 0.76);
+    addPart(chassisGroup, sharedMaterials.yellowTaxiMat, 0.62, 0.68, 0.35, 0, 0.58, 1.24);
+    addPart(chassisGroup, sharedMaterials.clearGlassMat, 1.02, 0.62, 0.06, 0, 1.22, 0.92, -0.32, 0, 0, false);
+    addPart(chassisGroup, sharedMaterials.canopyMat, 1.34, 0.16, 2.05, 0, 1.62, -0.05);
     for (const sx of [-0.62, 0.62]) {
-      addCylPart(auto, sharedMaterials.chromeMat, 0.035, 0.78, sx, 1.22, -0.95);
+      addCylPart(chassisGroup, sharedMaterials.chromeMat, 0.035, 0.78, sx, 1.22, -0.95);
     }
     for (const hx of [-0.36, 0.36]) {
-      addCylPart(auto, mats.vehicleHeadlampMat, 0.085, 0.08, hx, 0.68, 1.42, Math.PI / 2);
-      addPart(auto, sharedMaterials.tailLampMat, 0.14, 0.1, 0.05, hx * 1.4, 0.68, -1.09, 0, 0, 0, false);
+      addCylPart(chassisGroup, mats.vehicleHeadlampMat, 0.085, 0.08, hx, 0.68, 1.42, Math.PI / 2);
+      addPart(chassisGroup, sharedMaterials.tailLampMat, 0.14, 0.1, 0.05, hx * 1.4, 0.68, -1.09, 0, 0, 0, false);
     }
     const plateTex = mats.textures.createSignTexture('kl11_plate', 'KL 11', 'CALICUT TAXI', '#facc15', '#0f172a');
     const plate = new THREE.Mesh(unitBoxGeo, new THREE.MeshStandardMaterial({ map: plateTex }));
     plate.scale.set(0.42, 0.14, 0.04);
     plate.position.set(0, 0.38, 1.43);
-    auto.add(plate);
+    chassisGroup.add(plate);
 
     let npcDriverGroup: THREE.Group | null = null;
-    if (withDriver) npcDriverGroup = addSeatedRider(auto, 0.62, 0.42, 0.06);
+    if (withDriver) npcDriverGroup = addSeatedRider(chassisGroup, 0.62, 0.42, 0.06);
+
+    // Pivoting Auto-Rickshaw T-Bar Tiller Handlebar + Front Mudguard + Front Wheel
+    const pivotY = 0.78;
+    const pivotZ = 1.08;
+    const handlebarGroup = new THREE.Group();
+    handlebarGroup.rotation.order = 'YXZ';
+    handlebarGroup.userData.noMerge = true;
+    handlebarGroup.position.set(0, pivotY, pivotZ);
+    // Steering stem + T-bar tiller handlebar with rubber grips
+    addCylPart(handlebarGroup, sharedMaterials.darkChassisMat, 0.035, 0.62, 0, -0.18, 0.02, -0.14);
+    addCylPart(handlebarGroup, sharedMaterials.chromeMat, 0.026, 0.66, 0, 0.18, -0.12, 0, 0, Math.PI / 2);
+    for (const gx of [-0.3, 0.3]) {
+      addCylPart(handlebarGroup, sharedMaterials.blackTrimMat, 0.034, 0.15, gx, 0.18, -0.12, 0, 0, Math.PI / 2);
+    }
+    addPart(handlebarGroup, sharedMaterials.yellowTaxiMat, 0.22, 0.12, 0.36, 0, 0.4 - pivotY, 1.15 - pivotZ, 0.1);
 
     const fw = buildWheel(0.24, 0.14);
-    fw.position.set(0, 0.24, 1.15);
+    fw.position.set(0, 0.24 - pivotY, 1.15 - pivotZ);
+    handlebarGroup.add(fw);
+    mergeGroupStaticMeshes(handlebarGroup, { namePrefix: 'auto_tiller' });
+    auto.add(handlebarGroup);
+
     const rl = buildWheel(0.24, 0.16);
     rl.position.set(-0.62, 0.24, -0.68);
     const rr = buildWheel(0.24, 0.16);
     rr.position.set(0.62, 0.24, -0.68);
-    auto.add(fw, rl, rr);
+    auto.add(rl, rr);
     wheels.push(fw, rl, rr);
+
+    mergeGroupStaticMeshes(chassisGroup, { namePrefix: 'auto_chassis' });
+
     return wrapWithLod(auto, [meta.width, meta.height, meta.length], 0xf59e0b, lodDist, wheels, {
       modelId,
       colorHex: 0xf59e0b,
       frontWheels: [fw],
+      bodyGroup: chassisGroup,
+      chassisGroup,
+      handlebarGroup,
+      steeringMechanism: 'tiller',
       npcDriverGroup,
     });
   }
@@ -826,26 +1004,32 @@ function buildBusOrCommercial(
   if (modelId === 'ksrtc_bus' || modelId === 'kerala_private_bus') {
     const isKsrtc = modelId === 'ksrtc_bus';
     const bus = new THREE.Group();
+    const chassisGroup = new THREE.Group();
+    chassisGroup.userData.noMerge = true;
+    bus.add(chassisGroup);
+
     const primaryMat = isKsrtc ? sharedMaterials.ksrtcRedMat : getBodyPaintMat(colorHex);
     const stripeMat = isKsrtc ? sharedMaterials.ksrtcYellowMat : sharedMaterials.creamMat;
     const len = meta.length;
 
-    // Lower body
-    addPart(bus, primaryMat, meta.width, 1.24, len, 0, 1.02, 0);
-    // Signature belt stripe
-    addPart(bus, stripeMat, meta.width + 0.03, 0.24, len - 0.1, 0, 1.48, 0, 0, 0, 0, false);
+    addPart(chassisGroup, primaryMat, meta.width, 1.24, len, 0, 1.02, 0);
+    addPart(chassisGroup, stripeMat, meta.width + 0.03, 0.24, len - 0.1, 0, 1.48, 0, 0, 0, 0, false);
     if (!isKsrtc) {
-      // Kerala private bus bright accent side stripes
-      addPart(bus, sharedMaterials.ksrtcYellowMat, meta.width + 0.04, 0.12, len * 0.72, 0, 0.88, -0.35, 0, 0, 0, false);
+      addPart(chassisGroup, sharedMaterials.ksrtcYellowMat, meta.width + 0.04, 0.12, len * 0.72, 0, 0.88, -0.35, 0, 0, 0, false);
     }
-    // Window band + pillars
-    addPart(bus, sharedMaterials.glassMat, meta.width - 0.07, 1.12, len - 0.15, 0, 2.2, 0);
-    // Roof cap
-    addPart(bus, sharedMaterials.creamMat, meta.width - 0.03, 0.28, len - 0.05, 0, 2.9, 0);
+    addPart(chassisGroup, sharedMaterials.clearGlassMat, meta.width - 0.07, 1.12, len - 0.15, 0, 2.2, 0, 0, 0, 0, false);
+    addPart(chassisGroup, sharedMaterials.darkChassisMat, meta.width - 0.35, 0.34, 0.45, 0, 1.45, len * 0.42, 0, 0, 0, false);
+    addPart(chassisGroup, sharedMaterials.creamMat, meta.width - 0.03, 0.28, len - 0.05, 0, 2.9, 0);
+
+    // Large Bus Steering Wheel on Indian RHD driver station (-X)
+    const busSteering = buildSteeringWheel(0.24, -0.45);
+    busSteering.position.set(isKsrtc ? -0.62 : -0.6, 1.72, len * 0.39);
+    chassisGroup.add(busSteering);
+    const steeringWheelGroup = busSteering.children[0] ?? busSteering;
 
     for (const hx of [-0.85, 0.85]) {
-      addPart(bus, mats.vehicleHeadlampMat, 0.28, 0.16, 0.08, hx, 0.72, len * 0.5 + 0.02, 0, 0, 0, false);
-      addPart(bus, sharedMaterials.tailLampMat, 0.26, 0.18, 0.08, hx, 0.82, -len * 0.5 - 0.02, 0, 0, 0, false);
+      addPart(chassisGroup, mats.vehicleHeadlampMat, 0.28, 0.16, 0.08, hx, 0.72, len * 0.5 + 0.02, 0, 0, 0, false);
+      addPart(chassisGroup, sharedMaterials.tailLampMat, 0.26, 0.18, 0.08, hx, 0.82, -len * 0.5 - 0.02, 0, 0, 0, false);
     }
 
     const signKey = isKsrtc ? 'bus_dest_ksrtc' : 'bus_dest_kzd';
@@ -858,7 +1042,9 @@ function buildBusOrCommercial(
     );
     dest.scale.set(1.78, 0.34, 0.08);
     dest.position.set(0, 2.66, len * 0.5 - 0.04);
-    bus.add(dest);
+    chassisGroup.add(dest);
+
+    mergeGroupStaticMeshes(chassisGroup, { namePrefix: 'bus_chassis' });
 
     const wzF = len * 0.31;
     const wzR = -len * 0.3;
@@ -872,19 +1058,34 @@ function buildBusOrCommercial(
       modelId,
       colorHex: isKsrtc ? 0xb91c1c : colorHex,
       frontWheels: wheels.slice(0, 2),
+      bodyGroup: chassisGroup,
+      chassisGroup,
+      steeringWheelGroup,
+      steeringMechanism: 'steering_wheel',
     });
   }
 
   if (modelId === 'delivery_van') {
     const van = new THREE.Group();
+    const chassisGroup = new THREE.Group();
+    chassisGroup.userData.noMerge = true;
+    van.add(chassisGroup);
+
     const cabMat = getBodyPaintMat(0xf8fafc);
     const boxMat = getBodyPaintMat(colorHex === 0xf8fafc ? 0x1d4ed8 : colorHex);
-    addPart(van, cabMat, 1.62, 1.48, 1.55, 0, 1.05, 1.4);
-    addPart(van, sharedMaterials.glassMat, 1.48, 0.58, 0.08, 0, 1.42, 2.18);
-    addPart(van, boxMat, 1.68, 1.72, 2.75, 0, 1.24, -0.78);
+    addPart(chassisGroup, cabMat, 1.62, 1.48, 1.55, 0, 1.05, 1.4);
+    addPart(chassisGroup, sharedMaterials.clearGlassMat, 1.48, 0.58, 0.08, 0, 1.42, 2.18, 0, 0, 0, false);
+    addPart(chassisGroup, boxMat, 1.68, 1.72, 2.75, 0, 1.24, -0.78);
     for (const hx of [-0.56, 0.56]) {
-      addPart(van, mats.vehicleHeadlampMat, 0.2, 0.12, 0.08, hx, 0.65, 2.2, 0, 0, 0, false);
+      addPart(chassisGroup, mats.vehicleHeadlampMat, 0.2, 0.12, 0.08, hx, 0.65, 2.2, 0, 0, 0, false);
     }
+    const vanSteering = buildSteeringWheel(0.19, -0.38);
+    vanSteering.position.set(-0.38, 1.28, 1.78);
+    chassisGroup.add(vanSteering);
+    const steeringWheelGroup = vanSteering.children[0] ?? vanSteering;
+
+    mergeGroupStaticMeshes(chassisGroup, { namePrefix: 'van_chassis' });
+
     for (const [wx, wz] of [[-0.78, 1.42], [0.78, 1.42], [-0.78, -1.4], [0.78, -1.4]]) {
       const w = buildWheel(meta.wheelRadius, 0.2);
       w.position.set(wx, meta.wheelRadius, wz);
@@ -895,23 +1096,37 @@ function buildBusOrCommercial(
       modelId,
       colorHex,
       frontWheels: wheels.slice(0, 2),
+      bodyGroup: chassisGroup,
+      chassisGroup,
+      steeringWheelGroup,
+      steeringMechanism: 'steering_wheel',
     });
   }
 
   // Indian Goods Carrier Lorry (goods_truck)
   const truck = new THREE.Group();
+  const chassisGroup = new THREE.Group();
+  chassisGroup.userData.noMerge = true;
+  truck.add(chassisGroup);
+
   const cabMat = getBodyPaintMat(colorHex);
   const cargoWoodMat = sharedMaterials.saddleBrownMat;
-  addPart(truck, cabMat, 2.12, 1.78, 1.95, 0, 1.32, 2.15);
-  addPart(truck, sharedMaterials.ksrtcYellowMat, 2.16, 0.24, 0.2, 0, 0.54, 3.16);
-  addPart(truck, sharedMaterials.glassMat, 1.92, 0.64, 0.08, 0, 1.7, 3.14);
-  // High timber & tarpaulin goods bed
-  addPart(truck, cargoWoodMat, 2.24, 1.45, 4.2, 0, 1.38, -1.05);
-  addPart(truck, sharedMaterials.canopyMat, 2.2, 0.72, 4.15, 0, 2.38, -1.05);
+  addPart(chassisGroup, cabMat, 2.12, 1.78, 1.95, 0, 1.32, 2.15);
+  addPart(chassisGroup, sharedMaterials.ksrtcYellowMat, 2.16, 0.24, 0.2, 0, 0.54, 3.16);
+  addPart(chassisGroup, sharedMaterials.clearGlassMat, 1.92, 0.64, 0.08, 0, 1.7, 3.14, 0, 0, 0, false);
+  addPart(chassisGroup, cargoWoodMat, 2.24, 1.45, 4.2, 0, 1.38, -1.05);
+  addPart(chassisGroup, sharedMaterials.canopyMat, 2.2, 0.72, 4.15, 0, 2.38, -1.05);
   for (const hx of [-0.78, 0.78]) {
-    addPart(truck, mats.vehicleHeadlampMat, 0.24, 0.14, 0.08, hx, 0.8, 3.15, 0, 0, 0, false);
-    addPart(truck, sharedMaterials.tailLampMat, 0.22, 0.14, 0.08, hx, 0.76, -3.16, 0, 0, 0, false);
+    addPart(chassisGroup, mats.vehicleHeadlampMat, 0.24, 0.14, 0.08, hx, 0.8, 3.15, 0, 0, 0, false);
+    addPart(chassisGroup, sharedMaterials.tailLampMat, 0.22, 0.14, 0.08, hx, 0.76, -3.16, 0, 0, 0, false);
   }
+  const truckSteering = buildSteeringWheel(0.23, -0.44);
+  truckSteering.position.set(-0.52, 1.62, 2.66);
+  chassisGroup.add(truckSteering);
+  const steeringWheelGroup = truckSteering.children[0] ?? truckSteering;
+
+  mergeGroupStaticMeshes(chassisGroup, { namePrefix: 'truck_chassis' });
+
   for (const [wx, wz] of [[-1.02, 2.15], [1.02, 2.15], [-1.02, -1.9], [1.02, -1.9]]) {
     const w = buildWheel(meta.wheelRadius, 0.26);
     w.position.set(wx, meta.wheelRadius, wz);
@@ -922,6 +1137,10 @@ function buildBusOrCommercial(
     modelId,
     colorHex,
     frontWheels: wheels.slice(0, 2),
+    bodyGroup: chassisGroup,
+    chassisGroup,
+    steeringWheelGroup,
+    steeringMechanism: 'steering_wheel',
   });
 }
 

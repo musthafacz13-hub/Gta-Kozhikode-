@@ -5,16 +5,26 @@ import {
   CheckCircle2,
   Clock,
   Compass,
+  HandHeart,
+  MapPin,
   Navigation,
   Package,
   RefreshCw,
   ShoppingBag,
   Star,
   Store,
+  TrendingDown,
+  TrendingUp,
   UtensilsCrossed,
   Wallet,
+  Wrench,
   X,
 } from 'lucide-react';
+import {
+  KOZHIKODE_LANDMARKS,
+  LIFESTYLE_ACTIVITY_LABELS,
+  VEHICLE_UPGRADES_CATALOG,
+} from '../engine/delivery/LifestyleCatalog.ts';
 import {
   LIFESTYLE_UPGRADES_CATALOG,
   PURCHASABLE_VEHICLES_CATALOG,
@@ -31,6 +41,7 @@ import type {
   KozhikodeDeliveryAreaId,
   LifestyleUpgradeId,
   RestaurantCategory,
+  VehicleUpgradeId,
 } from '../engine/types.ts';
 import type { VehicleModelId } from '../engine/world/VehicleVisualFactory.ts';
 
@@ -49,6 +60,10 @@ interface DeliveryAndLifeModalProps {
   onPurchaseUpgrade: (upgradeId: LifestyleUpgradeId) => { ok: boolean; reason: string };
   onPurchaseVehicle: (modelId: VehicleModelId) => { ok: boolean; reason: string };
   onSummonVehicle: (modelId: VehicleModelId) => { ok: boolean; reason: string };
+  onPurchaseVehicleUpgrade?: (
+    modelId: VehicleModelId,
+    upgradeId: VehicleUpgradeId,
+  ) => { ok: boolean; reason: string };
   onToggleDeliveryBag: (equipped?: boolean) => void;
   onUiClick: () => void;
 }
@@ -79,6 +94,7 @@ export function DeliveryAndLifeModal({
   onPurchaseUpgrade,
   onPurchaseVehicle,
   onSummonVehicle,
+  onPurchaseVehicleUpgrade,
   onToggleDeliveryBag,
   onUiClick,
 }: DeliveryAndLifeModalProps) {
@@ -623,16 +639,56 @@ export function DeliveryAndLifeModal({
                           )}
                         </div>
 
-                        <div className="mt-3">
+                        <div className="mt-3 space-y-2.5">
                           {owned ? (
-                            <button
-                              type="button"
-                              onClick={() => showResult(onSummonVehicle(veh.modelId))}
-                              className="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-3 text-xs font-bold text-slate-950 hover:bg-emerald-400"
-                            >
-                              <Bike className="h-4 w-4" />
-                              <span>Summon Nearby</span>
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => showResult(onSummonVehicle(veh.modelId))}
+                                className="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-3 text-xs font-bold text-slate-950 hover:bg-emerald-400"
+                              >
+                                <Bike className="h-4 w-4" />
+                                <span>Summon Nearby</span>
+                              </button>
+                              <div className="rounded-lg border border-white/10 bg-slate-950/70 p-2">
+                                <div className="mb-1.5 flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                  <Wrench className="h-3 w-3 text-amber-400" />
+                                  <span>Workshop Tuning</span>
+                                </div>
+                                <div className="grid grid-cols-3 gap-1.5">
+                                  {VEHICLE_UPGRADES_CATALOG.map((upg) => {
+                                    const installed =
+                                      progression?.vehicleUpgrades?.[veh.modelId]?.includes(upg.id) ??
+                                      false;
+                                    const canAfford = walletInr >= upg.costInr;
+                                    return installed ? (
+                                      <div
+                                        key={upg.id}
+                                        className="flex min-h-[40px] flex-col items-center justify-center rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-1.5 py-1 text-center text-[10px] font-bold text-emerald-200"
+                                      >
+                                        <span className="truncate">{upg.shortLabel}</span>
+                                        <span className="text-[9px] text-emerald-300">Active</span>
+                                      </div>
+                                    ) : (
+                                      <button
+                                        key={upg.id}
+                                        type="button"
+                                        disabled={!canAfford || !onPurchaseVehicleUpgrade}
+                                        onClick={() => {
+                                          if (!onPurchaseVehicleUpgrade) return;
+                                          showResult(onPurchaseVehicleUpgrade(veh.modelId, upg.id));
+                                        }}
+                                        title={upg.description}
+                                        className="kl-tabular flex min-h-[40px] flex-col items-center justify-center rounded-lg border border-amber-400/35 bg-amber-500/15 px-1.5 py-1 text-center font-mono-tabular text-[10px] font-bold text-amber-200 hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:border-white/10 disabled:bg-slate-900 disabled:text-slate-500"
+                                      >
+                                        <span className="truncate">{upg.shortLabel}</span>
+                                        <span className="text-[9px]">₹{upg.costInr}</span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            </>
                           ) : (
                             <button
                               type="button"
@@ -707,34 +763,172 @@ export function DeliveryAndLifeModal({
           )}
 
           {tab === 'journal' && (
-            <div className="space-y-4">
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="space-y-5">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
                 <div className="rounded-xl border border-white/10 bg-slate-950/80 p-3">
                   <div className="text-[11px] text-slate-400">Total Earned</div>
-                  <div className="mt-1 font-mono-tabular text-lg font-extrabold text-emerald-300">
+                  <div className="kl-tabular mt-1 font-mono-tabular text-base font-extrabold text-emerald-300">
                     ₹{progression?.totalEarnedInr ?? 0}
                   </div>
                 </div>
                 <div className="rounded-xl border border-white/10 bg-slate-950/80 p-3">
+                  <div className="text-[11px] text-slate-400">Total Spent</div>
+                  <div className="kl-tabular mt-1 font-mono-tabular text-base font-extrabold text-amber-300">
+                    ₹{progression?.totalSpentInr ?? 0}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-white/10 bg-slate-950/80 p-3">
                   <div className="text-[11px] text-slate-400">Deliveries</div>
-                  <div className="mt-1 font-mono-tabular text-lg font-extrabold text-white">
+                  <div className="kl-tabular mt-1 font-mono-tabular text-base font-extrabold text-white">
                     {completedCount}
                   </div>
                 </div>
                 <div className="rounded-xl border border-white/10 bg-slate-950/80 p-3">
-                  <div className="text-[11px] text-slate-400">Reputation</div>
-                  <div className="mt-1 font-mono-tabular text-sm font-bold text-amber-300">
-                    {progression?.reputationScore ?? 10} · {progression?.reputationTier ?? 'Newcomer'}
+                  <div className="text-[11px] text-slate-400">Landmarks</div>
+                  <div className="kl-tabular mt-1 font-mono-tabular text-sm font-bold text-sky-300">
+                    {progression?.discoveredLandmarks?.length ?? 0}/{KOZHIKODE_LANDMARKS.length}
                   </div>
                 </div>
                 <div className="rounded-xl border border-white/10 bg-slate-950/80 p-3">
-                  <div className="text-[11px] text-slate-400">City Discovery</div>
-                  <div className="mt-1 font-mono-tabular text-sm font-bold text-sky-300">
-                    {progression?.discoveredRestaurants.length ?? 1}/{KOZHIKODE_RESTAURANTS.length} eateries
+                  <div className="text-[11px] text-slate-400">Eateries</div>
+                  <div className="kl-tabular mt-1 font-mono-tabular text-sm font-bold text-teal-300">
+                    {progression?.discoveredRestaurants.length ?? 1}/{KOZHIKODE_RESTAURANTS.length}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-white/10 bg-slate-950/80 p-3">
+                  <div className="text-[11px] text-slate-400">Favours &amp; Rep</div>
+                  <div className="kl-tabular mt-1 font-mono-tabular text-sm font-bold text-amber-300">
+                    {progression?.completedFavors?.length ?? 0} · {progression?.reputationScore ?? 10}
                   </div>
                 </div>
               </div>
 
+              {/* Discovered Kozhikode Landmarks */}
+              <div>
+                <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-400">
+                  <MapPin className="h-3.5 w-3.5 text-sky-400" />
+                  <span>
+                    Kozhikode Landmarks ({progression?.discoveredLandmarks?.length ?? 0}/
+                    {KOZHIKODE_LANDMARKS.length})
+                  </span>
+                </h3>
+                <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                  {KOZHIKODE_LANDMARKS.map((lm) => {
+                    const discovered = progression?.discoveredLandmarks?.includes(lm.id) ?? false;
+                    return (
+                      <div
+                        key={lm.id}
+                        className={`rounded-xl border p-3 ${
+                          discovered
+                            ? 'border-sky-400/40 bg-sky-500/10'
+                            : 'border-white/10 bg-slate-950/70 opacity-75'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="text-xs font-bold text-white">{lm.name}</div>
+                            <div className="text-[10px] text-amber-300">
+                              {lm.malayalamName} · {lm.districtLabel}
+                            </div>
+                          </div>
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                              discovered
+                                ? 'bg-sky-400/20 text-sky-200'
+                                : 'bg-slate-800 text-slate-400'
+                            }`}
+                          >
+                            {discovered ? 'Discovered' : 'Unvisited'}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[11px] text-slate-300">{lm.description}</p>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Lifestyle Activities Checklist */}
+              <div>
+                <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-400">
+                  <HandHeart className="h-3.5 w-3.5 text-emerald-400" />
+                  <span>
+                    Lifestyle Activities ({progression?.completedActivities?.length ?? 0}/
+                    {LIFESTYLE_ACTIVITY_LABELS.length})
+                  </span>
+                </h3>
+                <div className="mt-2 grid gap-2 sm:grid-cols-3">
+                  {LIFESTYLE_ACTIVITY_LABELS.map((act) => {
+                    const done = progression?.completedActivities?.includes(act.id) ?? false;
+                    return (
+                      <div
+                        key={act.id}
+                        className={`rounded-xl border p-2.5 ${
+                          done
+                            ? 'border-emerald-400/40 bg-emerald-500/12'
+                            : 'border-white/10 bg-slate-950/70'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="text-xs font-bold text-white">{act.title}</span>
+                          {done && <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-300" />}
+                        </div>
+                        <p className="mt-0.5 text-[10px] text-slate-400">{act.subtitle}</p>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Recent Wallet Ledger */}
+              <div>
+                <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-400">
+                  <Wallet className="h-3.5 w-3.5 text-amber-400" />
+                  <span>Wallet Ledger</span>
+                </h3>
+                {(!progression?.transactions || progression.transactions.length === 0) ? (
+                  <div className="mt-2 rounded-xl border border-white/10 bg-slate-950/60 p-3 text-xs text-slate-400">
+                    Spend rupees on meter chai, snacks, bakery sweets, or vehicle tunes, or earn through deliveries and local favours to build your ledger.
+                  </div>
+                ) : (
+                  <div className="mt-2 space-y-1.5">
+                    {progression.transactions.slice(0, 10).map((tx) => (
+                      <div
+                        key={tx.id}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-slate-950/80 px-3 py-2 text-xs"
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          {tx.kind === 'earn' ? (
+                            <TrendingUp className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                          ) : (
+                            <TrendingDown className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                          )}
+                          <div className="min-w-0">
+                            <div className="truncate font-semibold text-white">{tx.label}</div>
+                            <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                              {tx.category}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="kl-tabular shrink-0 text-right font-mono-tabular">
+                          <div
+                            className={`font-bold ${
+                              tx.kind === 'earn' ? 'text-emerald-300' : 'text-amber-300'
+                            }`}
+                          >
+                            {tx.kind === 'earn' ? '+' : '-'}₹{tx.amountInr}
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            Bal ₹{tx.balanceAfterInr}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Customer Delivery Feedback */}
               <div>
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
                   Recent Customer Feedback

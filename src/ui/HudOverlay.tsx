@@ -9,8 +9,10 @@ import {
   CloudSun,
   Coffee,
   DoorOpen,
+  Footprints,
   Gauge,
   Hand,
+  HandHeart,
   Home,
   LogOut,
   Map as MapIcon,
@@ -23,6 +25,7 @@ import {
   Settings,
   ShoppingBag,
   Store,
+  Sun,
   UtensilsCrossed,
   Volume2,
   VolumeX,
@@ -42,11 +45,15 @@ import {
   PROTAGONIST_HOME_COORDS,
 } from '../engine/world/KozhikodeGeography.ts';
 import { BottomAudioPanel } from './BottomAudioPanel.tsx';
+import { NpcDialogueBanner } from './NpcDialogueBanner.tsx';
+import { ShopMenuDrawer } from './ShopMenuDrawer.tsx';
 
 export interface VirtualVehicleControlsPatch {
   steer?: number;
   throttle?: number;
   brakeReverse?: number;
+  brake?: number;
+  reverse?: number;
   handbrake?: boolean;
 }
 
@@ -72,6 +79,15 @@ interface HudOverlayProps {
   onVirtualMove: (x: number, y: number) => void;
   onSprintHold: (held: boolean) => void;
   onJumpTap?: () => void;
+  onPurchaseShopItem?: (sourceId: string, itemId: string) => { ok: boolean; reason: string } | void;
+  onCloseShopMenu?: () => void;
+  onToggleSunsetView?: () => void;
+  onStandUpFromBench?: () => void;
+  onAcceptFavor?: () => { ok: boolean; reason: string } | void;
+  onCompleteFavor?: () => { ok: boolean; reason: string } | void;
+  onAbandonFavor?: () => void;
+  onFocusFavor?: () => void;
+  onDismissDialogue?: () => void;
 }
 
 function renderInteractionIcon(kind: InteractionActionKind, vehicleCategory?: string) {
@@ -98,6 +114,8 @@ function renderInteractionIcon(kind: InteractionActionKind, vehicleCategory?: st
       return <MessageCircle className="h-5 w-5" strokeWidth={2.2} />;
     case 'sit':
       return <Armchair className="h-5 w-5" strokeWidth={2.2} />;
+    case 'stand_up':
+      return <Footprints className="h-5 w-5" strokeWidth={2.2} />;
     case 'open_door':
       return <DoorOpen className="h-5 w-5" strokeWidth={2.2} />;
     default:
@@ -127,6 +145,15 @@ export function HudOverlay({
   onVirtualMove,
   onSprintHold,
   onJumpTap,
+  onPurchaseShopItem,
+  onCloseShopMenu,
+  onToggleSunsetView,
+  onStandUpFromBench,
+  onAcceptFavor,
+  onCompleteFavor,
+  onAbandonFavor,
+  onFocusFavor,
+  onDismissDialogue,
 }: HudOverlayProps) {
   const minimapRef = useRef<HTMLCanvasElement | null>(null);
   const joystickBaseRef = useRef<HTMLDivElement | null>(null);
@@ -137,6 +164,7 @@ export function HudOverlay({
 
   const steerPointerIdRef = useRef<number | null>(null);
   const gasPointerIdRef = useRef<number | null>(null);
+  const brakeStopPointerIdRef = useRef<number | null>(null);
   const brakePointerIdRef = useRef<number | null>(null);
   const handbrakePointerIdRef = useRef<number | null>(null);
 
@@ -152,8 +180,10 @@ export function HudOverlay({
   const [jumpPressed, setJumpPressed] = useState(false);
 
   const [steerKnobX, setSteerKnobX] = useState(0);
+  const [steerTouchNorm, setSteerTouchNorm] = useState(0);
   const [steerActive, setSteerActive] = useState(false);
   const [gasPressed, setGasPressed] = useState(false);
+  const [brakeStopPressed, setBrakeStopPressed] = useState(false);
   const [brakePressed, setBrakePressed] = useState(false);
   const [handbrakePressed, setHandbrakePressed] = useState(false);
 
@@ -217,22 +247,28 @@ export function HudOverlay({
       if (
         steerPointerIdRef.current !== null ||
         gasPointerIdRef.current !== null ||
+        brakeStopPointerIdRef.current !== null ||
         brakePointerIdRef.current !== null ||
         handbrakePointerIdRef.current !== null
       ) {
         steerPointerIdRef.current = null;
         gasPointerIdRef.current = null;
+        brakeStopPointerIdRef.current = null;
         brakePointerIdRef.current = null;
         handbrakePointerIdRef.current = null;
         setSteerKnobX(0);
+        setSteerTouchNorm(0);
         setSteerActive(false);
         setGasPressed(false);
+        setBrakeStopPressed(false);
         setBrakePressed(false);
         setHandbrakePressed(false);
         onVehicleControlsRef.current?.({
           steer: 0,
           throttle: 0,
           brakeReverse: 0,
+          brake: 0,
+          reverse: 0,
           handbrake: false,
         });
       }
@@ -262,6 +298,7 @@ export function HudOverlay({
     jumpPointerIdRef.current = null;
     steerPointerIdRef.current = null;
     gasPointerIdRef.current = null;
+    brakeStopPointerIdRef.current = null;
     brakePointerIdRef.current = null;
     handbrakePointerIdRef.current = null;
     setJoystickActive(false);
@@ -269,7 +306,9 @@ export function HudOverlay({
     setJumpPressed(false);
     setSteerActive(false);
     setSteerKnobX(0);
+    setSteerTouchNorm(0);
     setGasPressed(false);
+    setBrakeStopPressed(false);
     setBrakePressed(false);
     setHandbrakePressed(false);
     onVirtualMoveRef.current(0, 0);
@@ -278,6 +317,8 @@ export function HudOverlay({
       steer: 0,
       throttle: 0,
       brakeReverse: 0,
+      brake: 0,
+      reverse: 0,
       handbrake: false,
     });
   }, [isDriving]);
@@ -451,18 +492,20 @@ export function HudOverlay({
     if (!base) return;
     const rect = base.getBoundingClientRect();
     const centerX = rect.left + rect.width / 2;
-    const maxRadius = Math.max(1, rect.width * 0.36);
+    const maxRadius = Math.max(1, rect.width * 0.38);
     const rawDx = clientX - centerX;
     const clampedDx = Math.max(-maxRadius, Math.min(maxRadius, rawDx));
     setSteerKnobX(clampedDx);
     const norm = clampedDx / maxRadius;
     if (Math.abs(norm) < deadzone) {
+      setSteerTouchNorm(0);
       onVehicleControls?.({ steer: 0 });
       return;
     }
     const rescaled =
       Math.sign(norm) *
       Math.min(1, ((Math.abs(norm) - deadzone) / Math.max(0.01, 1 - deadzone)) * joystickSens);
+    setSteerTouchNorm(rescaled);
     onVehicleControls?.({ steer: rescaled });
   };
 
@@ -470,6 +513,7 @@ export function HudOverlay({
     steerPointerIdRef.current = null;
     setSteerActive(false);
     setSteerKnobX(0);
+    setSteerTouchNorm(0);
     onVehicleControls?.({ steer: 0 });
   };
 
@@ -479,10 +523,16 @@ export function HudOverlay({
     onVehicleControls?.({ throttle: 0 });
   };
 
+  const releaseBrakeStop = () => {
+    brakeStopPointerIdRef.current = null;
+    setBrakeStopPressed(false);
+    onVehicleControls?.({ brake: 0 });
+  };
+
   const releaseBrake = () => {
     brakePointerIdRef.current = null;
     setBrakePressed(false);
-    onVehicleControls?.({ brakeReverse: 0 });
+    onVehicleControls?.({ reverse: 0, brakeReverse: 0 });
   };
 
   const releaseHandbrake = () => {
@@ -568,6 +618,10 @@ export function HudOverlay({
                   distanceMeters: snapshot.delivery.dropoffDistanceMeters,
                 }
               : null,
+          isSeated: snapshot.isSeated,
+          seatedBenchName: snapshot.seatedBenchName,
+          nearbyBench: snapshot.nearbyBench ?? null,
+          nearbyVendor: snapshot.nearbyVendor ?? null,
           isDriving,
         });
 
@@ -591,10 +645,25 @@ export function HudOverlay({
       onEnterVehicle?.();
       return;
     }
-    if (snapshot.nearbyBuilding || resolvedInteraction.kind === 'talk') {
+    if (
+      snapshot.nearbyBuilding ||
+      resolvedInteraction.kind === 'talk' ||
+      resolvedInteraction.kind === 'sit' ||
+      resolvedInteraction.kind === 'stand_up' ||
+      resolvedInteraction.kind === 'use_shop' ||
+      resolvedInteraction.kind === 'drink_tea'
+    ) {
       const customNotice = onBuildingInteract?.();
       if (customNotice) {
         showTimedNotice(customNotice);
+        return;
+      }
+      if (
+        resolvedInteraction.kind === 'talk' ||
+        resolvedInteraction.kind === 'sit' ||
+        resolvedInteraction.kind === 'stand_up' ||
+        resolvedInteraction.kind === 'use_shop'
+      ) {
         return;
       }
     }
@@ -833,6 +902,15 @@ export function HudOverlay({
   );
 
   const activeVehicle = snapshot.vehicle;
+  const activeSteeringMechanism =
+    activeVehicle?.steeringMechanism ??
+    (activeVehicle?.category === 'scooter' || activeVehicle?.category === 'motorcycle'
+      ? 'handlebar'
+      : activeVehicle?.category === 'auto_rickshaw'
+        ? 'tiller'
+        : 'steering_wheel');
+  const visualSteerVal = steerActive ? steerTouchNorm : (activeVehicle?.steerNorm ?? 0);
+  const wheelDia = Math.round((isCompact ? 96 : 110) * joyScale);
   const drivingSteerCluster = (
     <div
       className="pointer-events-none relative shrink-0"
@@ -843,6 +921,7 @@ export function HudOverlay({
       <div
         ref={steerBaseRef}
         data-hud-control="true"
+        data-steering-mechanism={activeSteeringMechanism}
         onPointerDown={(e) => {
           e.stopPropagation();
           if (steerPointerIdRef.current !== null) return;
@@ -874,27 +953,52 @@ export function HudOverlay({
         role="slider"
         aria-label="Vehicle Steering"
         aria-valuenow={Math.round((activeVehicle?.steerNorm ?? 0) * 100)}
-        style={{
-          width: `${steerPadWidth}px`,
-          height: `${steerPadHeight}px`,
-        }}
-        className={`kl-steer-track pointer-events-auto relative flex touch-none select-none items-center justify-between px-3 transition-colors ${
-          steerActive ? 'border-amber-400/80' : ''
-        }`}
+        style={
+          activeSteeringMechanism === 'steering_wheel'
+            ? { width: `${wheelDia}px`, height: `${wheelDia}px` }
+            : { width: `${steerPadWidth}px`, height: `${steerPadHeight}px` }
+        }
+        className={
+          activeSteeringMechanism === 'steering_wheel'
+            ? `kl-steering-wheel pointer-events-auto ${steerActive ? 'kl-steering-wheel--active' : ''}`
+            : `kl-handlebar-steer pointer-events-auto ${steerActive ? 'kl-handlebar-steer--active' : ''}`
+        }
       >
-        <span className="pointer-events-none text-[10px] font-bold tracking-wider text-slate-400">L</span>
-        <div
-          style={{
-            width: `${Math.round(steerPadHeight * 0.68)}px`,
-            height: `${Math.round(steerPadHeight * 0.68)}px`,
-            transform: `translate3d(${steerKnobX}px, 0, 0)`,
-          }}
-          className="kl-steer-knob pointer-events-none"
-        />
-        <span className="pointer-events-none text-[10px] font-bold tracking-wider text-slate-400">R</span>
+        {activeSteeringMechanism === 'steering_wheel' ? (
+          <div
+            className="kl-steering-wheel-rim pointer-events-none"
+            style={{
+              transform: `rotate(${Math.round(visualSteerVal * 135)}deg)`,
+            }}
+          >
+            <span className="kl-steering-wheel-marker" />
+            <div className="kl-steering-wheel-spokes">
+              <div className="kl-steering-wheel-hub" />
+            </div>
+          </div>
+        ) : (
+          <div
+            className={`kl-handlebar-bar pointer-events-none ${
+              activeSteeringMechanism === 'tiller' ? 'kl-handlebar-bar--tiller' : ''
+            }`}
+            style={{
+              transform: `translate3d(${Math.round(steerKnobX * 0.45)}px, 0, 0) rotate(${Math.round(
+                visualSteerVal * (activeSteeringMechanism === 'tiller' ? 22 : 18),
+              )}deg)`,
+            }}
+          >
+            <span className="kl-handlebar-grip" />
+            <span className="kl-handlebar-stem" />
+            <span className="kl-handlebar-grip" />
+          </div>
+        )}
       </div>
     </div>
   );
+
+  const pedalBtnPx = Math.max(44, actionBtnPx);
+  const pedalTallPx = Math.max(50, Math.round(primaryBtnPx * 1.06));
+  const gasTallPx = Math.max(54, Math.round(primaryBtnPx * 1.15));
 
   const drivingPedalCluster = (
     <div
@@ -916,7 +1020,7 @@ export function HudOverlay({
             onExitVehicle?.();
           }}
           aria-label="Exit Vehicle"
-          style={{ minHeight: `${Math.round(actionBtnPx * 0.9)}px` }}
+          style={{ minHeight: `${pedalBtnPx}px` }}
           className="flex items-center gap-1.5 rounded-full border border-amber-300/80 bg-amber-500 px-3 text-xs font-bold text-slate-950 shadow-lg transition-transform active:scale-95"
         >
           <LogOut className="h-4 w-4" strokeWidth={2.3} />
@@ -933,8 +1037,8 @@ export function HudOverlay({
           }}
           aria-label="Vehicle Horn"
           style={{
-            width: `${actionBtnPx}px`,
-            height: `${actionBtnPx}px`,
+            width: `${pedalBtnPx}px`,
+            height: `${pedalBtnPx}px`,
           }}
           className="flex items-center justify-center rounded-full border border-white/25 bg-slate-950/85 text-amber-300 shadow-lg transition-transform active:scale-90"
         >
@@ -948,8 +1052,8 @@ export function HudOverlay({
           onClick={onToggleCamera}
           aria-label="Toggle Vehicle Chase Camera"
           style={{
-            width: `${actionBtnPx}px`,
-            height: `${actionBtnPx}px`,
+            width: `${pedalBtnPx}px`,
+            height: `${pedalBtnPx}px`,
           }}
           className="relative flex items-center justify-center rounded-full border border-white/25 bg-slate-950/85 text-white shadow-lg transition-transform active:scale-90"
         >
@@ -962,8 +1066,8 @@ export function HudOverlay({
         </button>
       </div>
 
-      {/* Bottom multi-touch driving pedals: Handbrake, Brake/Reverse, Accelerate */}
-      <div className="flex items-center gap-2">
+      {/* Bottom multi-touch driving pedals: Handbrake, Dedicated Brake, Reverse, Accelerate */}
+      <div className="flex items-end gap-1.5 sm:gap-2">
         <button
           type="button"
           data-hud-control="true"
@@ -994,8 +1098,8 @@ export function HudOverlay({
           aria-label="Handbrake"
           aria-pressed={handbrakePressed}
           style={{
-            width: `${actionBtnPx}px`,
-            height: `${actionBtnPx}px`,
+            width: `${pedalBtnPx}px`,
+            height: `${pedalBtnPx}px`,
           }}
           className={`flex touch-none select-none items-center justify-center rounded-full border font-mono-tabular text-[10px] font-extrabold shadow-lg transition-transform active:scale-90 ${
             handbrakePressed
@@ -1011,6 +1115,44 @@ export function HudOverlay({
           data-hud-control="true"
           onPointerDown={(e) => {
             e.stopPropagation();
+            if (brakeStopPointerIdRef.current !== null) return;
+            brakeStopPointerIdRef.current = e.pointerId;
+            setBrakeStopPressed(true);
+            try {
+              e.currentTarget.setPointerCapture?.(e.pointerId);
+            } catch {
+              // Ignore
+            }
+            onVehicleControls?.({ brake: 1 });
+          }}
+          onPointerUp={(e) => {
+            if (brakeStopPointerIdRef.current !== e.pointerId) return;
+            releaseBrakeStop();
+          }}
+          onPointerCancel={(e) => {
+            if (brakeStopPointerIdRef.current !== e.pointerId) return;
+            releaseBrakeStop();
+          }}
+          onLostPointerCapture={(e) => {
+            if (brakeStopPointerIdRef.current !== e.pointerId) return;
+            releaseBrakeStop();
+          }}
+          aria-label="Brake"
+          aria-pressed={brakeStopPressed}
+          style={{
+            width: `${pedalBtnPx}px`,
+            height: `${pedalTallPx}px`,
+          }}
+          className={`kl-pedal kl-pedal--brakestop ${brakeStopPressed ? 'kl-pedal--pressed' : ''}`}
+        >
+          <span className="kl-tabular font-mono-tabular text-[10px] font-extrabold">BRK</span>
+        </button>
+
+        <button
+          type="button"
+          data-hud-control="true"
+          onPointerDown={(e) => {
+            e.stopPropagation();
             if (brakePointerIdRef.current !== null) return;
             brakePointerIdRef.current = e.pointerId;
             setBrakePressed(true);
@@ -1019,7 +1161,7 @@ export function HudOverlay({
             } catch {
               // Ignore
             }
-            onVehicleControls?.({ brakeReverse: 1 });
+            onVehicleControls?.({ reverse: 1 });
           }}
           onPointerUp={(e) => {
             if (brakePointerIdRef.current !== e.pointerId) return;
@@ -1036,8 +1178,8 @@ export function HudOverlay({
           aria-label="Brake or Reverse"
           aria-pressed={brakePressed}
           style={{
-            width: `${actionBtnPx}px`,
-            height: `${primaryBtnPx}px`,
+            width: `${pedalBtnPx}px`,
+            height: `${pedalTallPx}px`,
           }}
           className={`kl-pedal kl-pedal--brake ${brakePressed ? 'kl-pedal--pressed' : ''}`}
         >
@@ -1075,8 +1217,8 @@ export function HudOverlay({
           aria-label="Accelerate"
           aria-pressed={gasPressed}
           style={{
-            width: `${primaryBtnPx}px`,
-            height: `${Math.round(primaryBtnPx * 1.15)}px`,
+            width: `${Math.max(48, primaryBtnPx)}px`,
+            height: `${gasTallPx}px`,
           }}
           className={`kl-pedal kl-pedal--gas ${gasPressed ? 'kl-pedal--pressed' : ''}`}
         >
@@ -1318,6 +1460,53 @@ export function HudOverlay({
                 </div>
               </div>
             )}
+            {snapshot.progression?.activeFavor && (
+              <div
+                aria-label="Active Local Favour"
+                className="kl-favor-card kl-anim-card pointer-events-auto space-y-1.5 text-[11px] text-sky-100"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <HandHeart className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+                    <span className="truncate font-bold text-white">
+                      {snapshot.progression.activeFavor.npcName}
+                    </span>
+                  </div>
+                  <span className="kl-tabular shrink-0 font-mono-tabular font-bold text-emerald-300">
+                    +₹{snapshot.progression.activeFavor.rewardInr}
+                  </span>
+                </div>
+                <div className="truncate text-[10px] text-sky-200">
+                  {snapshot.progression.activeFavor.stage === 'return_to_npc'
+                    ? `Return → ${snapshot.progression.activeFavor.completionPlaceName}`
+                    : `Visit → ${snapshot.progression.activeFavor.targetPlaceName}`}
+                </div>
+                <div className="flex items-center gap-1.5 pt-0.5">
+                  <button
+                    type="button"
+                    data-hud-control="true"
+                    onClick={() => {
+                      onUiClick();
+                      onFocusFavor?.();
+                    }}
+                    className="kl-btn-tactile rounded-md border border-sky-400/40 bg-sky-500/20 px-2 py-0.5 text-[10px] font-bold text-sky-100 hover:bg-sky-500/30"
+                  >
+                    Route
+                  </button>
+                  <button
+                    type="button"
+                    data-hud-control="true"
+                    onClick={() => {
+                      onUiClick();
+                      onAbandonFavor?.();
+                    }}
+                    className="kl-btn-tactile ml-auto rounded-md border border-white/15 bg-slate-900/80 px-2 py-0.5 text-[10px] font-semibold text-slate-300 hover:text-white"
+                  >
+                    Drop
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -1392,29 +1581,107 @@ export function HudOverlay({
         </div>
       )}
 
-      {/* CENTER CONTEXTUAL INTERACTION TARGET */}
-      <div className="pointer-events-none relative z-10 flex flex-col items-center gap-1.5 self-center">
-        {!isDriving && resolvedInteraction && (
-          <div
-            aria-label="Nearby Building Marker"
-            className="kl-hud-card kl-anim-card flex items-center gap-2 px-3 py-1.5 text-xs text-slate-100"
-          >
-            <span className="max-w-[200px] truncate font-semibold text-white">
-              {resolvedInteraction.targetName}
-            </span>
-            {resolvedInteraction.malayalamName && (
-              <span className="hidden text-slate-300 sm:inline">
-                · {resolvedInteraction.malayalamName}
-              </span>
-            )}
-            <span className="kl-tabular rounded bg-slate-800 px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-amber-300">
-              {resolvedInteraction.actionLabel}
-              {resolvedInteraction.distanceMeters > 0
-                ? ` · ${resolvedInteraction.distanceMeters}m`
-                : ''}
-            </span>
-          </div>
+      {/* CENTER CONTEXTUAL INTERACTION / DRAWERS */}
+      <div className="pointer-events-none relative z-10 flex flex-col items-center gap-2 self-center">
+        {!isDriving && snapshot.activeShopMenu && (
+          <ShopMenuDrawer
+            menu={snapshot.activeShopMenu}
+            walletBalanceInr={snapshot.progression?.walletBalanceInr ?? 250}
+            onPurchaseItem={onPurchaseShopItem}
+            onClose={onCloseShopMenu}
+            onUiClick={onUiClick}
+          />
         )}
+
+        {!isDriving && !snapshot.activeShopMenu && snapshot.activeDialogue && (
+          <NpcDialogueBanner
+            dialogue={snapshot.activeDialogue}
+            onAcceptFavor={onAcceptFavor}
+            onCompleteFavor={onCompleteFavor}
+            onDismiss={onDismissDialogue}
+            onUiClick={onUiClick}
+          />
+        )}
+
+        {!isDriving &&
+          !snapshot.activeShopMenu &&
+          !snapshot.activeDialogue &&
+          snapshot.isSeated && (
+            <div
+              aria-label="Seated Bench Controls"
+              data-hud-control="true"
+              onPointerDown={(e) => e.stopPropagation()}
+              className="kl-seated-bar kl-anim-card pointer-events-auto"
+            >
+              <div className="flex items-center gap-2 px-1">
+                <Armchair className="h-4 w-4 shrink-0 text-amber-300" />
+                <div className="text-xs font-semibold text-white">
+                  {snapshot.seatedBenchName ?? 'Kozhikode Promenade Bench'}
+                </div>
+              </div>
+              {(snapshot.nearbyBench?.isBeachSunset ||
+                snapshot.watchingSunset ||
+                snapshot.seatedBenchName?.toLowerCase().includes('beach') ||
+                snapshot.seatedBenchName?.toLowerCase().includes('pier') ||
+                snapshot.seatedBenchName?.toLowerCase().includes('coastal')) && (
+                <button
+                  type="button"
+                  data-hud-control="true"
+                  onClick={() => {
+                    onUiClick();
+                    onToggleSunsetView?.();
+                  }}
+                  className={`kl-btn-tactile flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3 text-xs font-bold ${
+                    snapshot.watchingSunset
+                      ? 'border-amber-300 bg-amber-500 text-slate-950'
+                      : 'border-white/20 bg-slate-900 text-amber-200 hover:bg-slate-800'
+                  }`}
+                >
+                  <Sun className="h-4 w-4" />
+                  <span>{snapshot.watchingSunset ? 'Free Look' : 'Sunset View'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                data-hud-control="true"
+                onClick={() => {
+                  onUiClick();
+                  if (onStandUpFromBench) onStandUpFromBench();
+                  else onBuildingInteract?.();
+                }}
+                className="kl-btn-tactile flex min-h-[44px] items-center gap-1.5 rounded-xl border border-white/20 bg-slate-800 px-3.5 text-xs font-bold text-white hover:bg-slate-700"
+              >
+                <Footprints className="h-4 w-4 text-emerald-300" />
+                <span>Stand Up</span>
+              </button>
+            </div>
+          )}
+
+        {!isDriving &&
+          !snapshot.activeShopMenu &&
+          !snapshot.activeDialogue &&
+          !snapshot.isSeated &&
+          resolvedInteraction && (
+            <div
+              aria-label="Nearby Building Marker"
+              className="kl-hud-card kl-anim-card flex items-center gap-2 px-3 py-1.5 text-xs text-slate-100"
+            >
+              <span className="max-w-[200px] truncate font-semibold text-white">
+                {resolvedInteraction.targetName}
+              </span>
+              {resolvedInteraction.malayalamName && (
+                <span className="hidden text-slate-300 sm:inline">
+                  · {resolvedInteraction.malayalamName}
+                </span>
+              )}
+              <span className="kl-tabular rounded bg-slate-800 px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-amber-300">
+                {resolvedInteraction.actionLabel}
+                {resolvedInteraction.distanceMeters > 0
+                  ? ` · ${resolvedInteraction.distanceMeters}m`
+                  : ''}
+              </span>
+            </div>
+          )}
       </div>
 
       {/* BOTTOM CONTROLS: AUTOMATICALLY SWITCHES BETWEEN ON-FOOT HUD AND DRIVING HUD */}
@@ -1445,48 +1712,107 @@ export function HudOverlay({
           {isDriving && activeVehicle && (
             <div
               aria-label="Vehicle Telemetry"
-              className="kl-speedo-cluster kl-anim-card flex items-center gap-2.5"
+              className="kl-speedo-cluster kl-anim-card pointer-events-auto flex flex-col gap-1.5"
             >
-              <div className="flex flex-col">
-                <span className="max-w-[140px] truncate text-[11px] font-semibold text-slate-200">
-                  {activeVehicle.displayName}
-                </span>
-                <div className="flex items-center gap-1.5">
-                  <span
-                    className={`kl-tabular rounded px-1.5 py-0.5 font-mono-tabular text-[9px] font-bold ${
-                      activeVehicle.gear === 'REVERSE'
-                        ? 'bg-rose-500/25 text-rose-300'
-                        : activeVehicle.gear === 'BRAKE' || activeVehicle.gear === 'HANDBRAKE'
-                          ? 'bg-amber-500/25 text-amber-300'
-                          : activeVehicle.gear === 'DRIVE'
-                            ? 'bg-emerald-500/25 text-emerald-300'
-                            : 'bg-slate-800 text-slate-300'
-                    }`}
-                  >
-                    {activeVehicle.gear}
+              <div className="flex items-center gap-2.5">
+                <div className="flex flex-col">
+                  <span className="max-w-[140px] truncate text-[11px] font-semibold text-slate-200">
+                    {activeVehicle.displayName}
                   </span>
-                  {activeVehicle.damageState !== 'undamaged' && (
+                  <div className="mt-0.5 flex items-center gap-1.5">
                     <span
-                      className={`kl-tabular rounded px-1.5 py-0.5 font-mono-tabular text-[9px] font-bold uppercase ${
-                        activeVehicle.damageState === 'severe'
-                          ? 'bg-rose-500/30 text-rose-300'
-                          : activeVehicle.damageState === 'moderate'
-                            ? 'bg-amber-500/30 text-amber-300'
-                            : 'bg-sky-500/25 text-sky-200'
+                      className={`kl-tabular rounded px-1.5 py-0.5 font-mono-tabular text-[9px] font-bold ${
+                        activeVehicle.gear === 'REVERSE'
+                          ? 'bg-rose-500/25 text-rose-300'
+                          : activeVehicle.gear === 'BRAKE' || activeVehicle.gear === 'HANDBRAKE'
+                            ? 'bg-amber-500/25 text-amber-300'
+                            : activeVehicle.gear === 'DRIVE'
+                              ? 'bg-emerald-500/25 text-emerald-300'
+                              : 'bg-slate-800 text-slate-300'
                       }`}
                     >
-                      {activeVehicle.damageState}
+                      {activeVehicle.gear}
                     </span>
-                  )}
+                    <button
+                      type="button"
+                      data-hud-control="true"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={() => {
+                        onUiClick();
+                        const nextMode =
+                          snapshot.settings.vehicleSpeedMode === 'arcade' ? 'realistic' : 'arcade';
+                        onUpdateSettings({ vehicleSpeedMode: nextMode });
+                      }}
+                      aria-label="Toggle Speed Mode"
+                      title="Switch between Realistic and 400 km/h Arcade speed ceiling"
+                      className={`kl-tabular rounded border px-1.5 py-0.5 font-mono-tabular text-[9px] font-bold uppercase transition-colors ${
+                        snapshot.settings.vehicleSpeedMode === 'arcade'
+                          ? 'border-amber-400/70 bg-amber-500/20 text-amber-300'
+                          : 'border-white/15 bg-slate-800/90 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {snapshot.settings.vehicleSpeedMode === 'arcade'
+                        ? `${activeVehicle.maxSpeedKmh ?? snapshot.settings.vehicleMaxSpeedKmh ?? 400}`
+                        : 'REAL'}
+                    </button>
+                    {activeVehicle.damageState !== 'undamaged' && (
+                      <span
+                        className={`kl-tabular rounded px-1.5 py-0.5 font-mono-tabular text-[9px] font-bold uppercase ${
+                          activeVehicle.damageState === 'severe'
+                            ? 'bg-rose-500/30 text-rose-300'
+                            : activeVehicle.damageState === 'moderate'
+                              ? 'bg-amber-500/30 text-amber-300'
+                              : 'bg-sky-500/25 text-sky-200'
+                        }`}
+                      >
+                        {activeVehicle.damageState}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-baseline gap-1 border-l border-white/15 pl-2.5">
+                  <span className="kl-tabular font-mono-tabular text-xl font-extrabold leading-none text-amber-300">
+                    {activeVehicle.speedKmh}
+                  </span>
+                  <div className="flex flex-col leading-none">
+                    <span className="font-mono-tabular text-[9px] font-semibold text-slate-400">
+                      km/h
+                    </span>
+                    <span className="kl-tabular font-mono-tabular text-[8px] text-slate-500">
+                      /{activeVehicle.maxSpeedKmh ?? (snapshot.settings.vehicleSpeedMode === 'arcade' ? snapshot.settings.vehicleMaxSpeedKmh ?? 400 : 90)}
+                    </span>
+                  </div>
                 </div>
               </div>
-              <div className="flex items-baseline gap-0.5 border-l border-white/15 pl-2.5">
-                <span className="kl-tabular font-mono-tabular text-xl font-extrabold leading-none text-amber-300">
-                  {activeVehicle.speedKmh}
-                </span>
-                <span className="font-mono-tabular text-[10px] font-semibold text-slate-400">
-                  km/h
-                </span>
+              <div className="kl-speedo-bar-track">
+                <div
+                  className={`kl-speedo-bar-fill ${
+                    activeVehicle.gear === 'REVERSE'
+                      ? 'bg-rose-400'
+                      : snapshot.settings.vehicleSpeedMode === 'arcade'
+                        ? 'bg-amber-400'
+                        : 'bg-emerald-400'
+                  }`}
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.max(
+                        4,
+                        Math.round(
+                          (activeVehicle.speedKmh /
+                            Math.max(
+                              1,
+                              activeVehicle.maxSpeedKmh ??
+                                (snapshot.settings.vehicleSpeedMode === 'arcade'
+                                  ? snapshot.settings.vehicleMaxSpeedKmh ?? 400
+                                  : 90),
+                            )) *
+                            100,
+                        ),
+                      ),
+                    )}%`,
+                  }}
+                />
               </div>
             </div>
           )}

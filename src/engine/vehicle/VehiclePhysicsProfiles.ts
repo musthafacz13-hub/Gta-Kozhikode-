@@ -1,4 +1,5 @@
 import type { VehicleAudioKind } from '../audio/AudioTypes.ts';
+import type { VehicleSteeringMechanism } from '../types.ts';
 import {
   VEHICLE_BLUEPRINT_META,
   type VehicleFleetCategory,
@@ -9,6 +10,7 @@ export interface VehiclePhysicsProfile {
   modelId: VehicleModelId;
   displayName: string;
   category: VehicleFleetCategory;
+  steeringMechanism: VehicleSteeringMechanism;
   audioKind: VehicleAudioKind;
   length: number;
   width: number;
@@ -30,6 +32,7 @@ export interface VehiclePhysicsProfile {
   wheelbaseMeters: number;
   minTurnRadiusMeters: number;
   maxSteerAngleRad: number;
+  steeringWheelRatio: number; // visual wheel rotation multiplier relative to steerNorm
   steeringResponseRate: number;
   steeringReturnRate: number;
   highSpeedSteerDamping: number;
@@ -42,6 +45,7 @@ export interface VehiclePhysicsProfile {
   centerOfGravityY: number;
   suspensionPitchFactor: number;
   suspensionRollFactor: number;
+  suspensionHeaveFactor: number;
   maxLeanAngleRad: number;
 
   // Entry / Seating / Driver Geometry
@@ -52,18 +56,74 @@ export interface VehiclePhysicsProfile {
   riderLeanForwardRad: number;
 }
 
+function resolveSteeringMechanism(category: VehicleFleetCategory): VehicleSteeringMechanism {
+  if (category === 'scooter' || category === 'motorcycle') return 'handlebar';
+  if (category === 'auto_rickshaw') return 'tiller';
+  return 'steering_wheel';
+}
+
+function resolveDefaultWheelRatio(category: VehicleFleetCategory): number {
+  switch (category) {
+    case 'bus':
+    case 'truck':
+      return 3.15; // multi-turn heavy steering wheel (~180 deg visual)
+    case 'delivery':
+      return 2.75;
+    case 'suv':
+    case 'car':
+      return 2.35; // ~135 deg responsive automotive wheel lock
+    default:
+      return 1.0; // direct 1:1 handlebar/tiller
+  }
+}
+
+function resolveDefaultHeaveFactor(category: VehicleFleetCategory): number {
+  switch (category) {
+    case 'bus':
+    case 'truck':
+      return 0.038;
+    case 'suv':
+      return 0.032;
+    case 'auto_rickshaw':
+      return 0.028;
+    case 'car':
+    case 'delivery':
+      return 0.024;
+    case 'motorcycle':
+    case 'scooter':
+      return 0.02;
+  }
+}
+
 function buildProfile(
   modelId: VehicleModelId,
   overrides: Omit<
     VehiclePhysicsProfile,
-    'modelId' | 'displayName' | 'category' | 'audioKind' | 'length' | 'width' | 'height' | 'wheelRadius'
-  >,
+    | 'modelId'
+    | 'displayName'
+    | 'category'
+    | 'steeringMechanism'
+    | 'steeringWheelRatio'
+    | 'suspensionHeaveFactor'
+    | 'audioKind'
+    | 'length'
+    | 'width'
+    | 'height'
+    | 'wheelRadius'
+  > & {
+    steeringMechanism?: VehicleSteeringMechanism;
+    steeringWheelRatio?: number;
+    suspensionHeaveFactor?: number;
+  },
 ): VehiclePhysicsProfile {
   const meta = VEHICLE_BLUEPRINT_META[modelId];
   return {
     modelId,
     displayName: meta.displayName,
     category: meta.category,
+    steeringMechanism: overrides.steeringMechanism ?? resolveSteeringMechanism(meta.category),
+    steeringWheelRatio: overrides.steeringWheelRatio ?? resolveDefaultWheelRatio(meta.category),
+    suspensionHeaveFactor: overrides.suspensionHeaveFactor ?? resolveDefaultHeaveFactor(meta.category),
     audioKind: meta.audioKind,
     length: meta.length,
     width: meta.width,
@@ -445,19 +505,19 @@ export const VEHICLE_PHYSICS_PROFILES: Record<VehicleModelId, VehiclePhysicsProf
     rollingResistance: 0.44,
     massKg: 385,
     wheelbaseMeters: 1.95,
-    minTurnRadiusMeters: 2.6,
-    maxSteerAngleRad: 0.72,
-    steeringResponseRate: 9.2,
-    steeringReturnRate: 10.8,
-    highSpeedSteerDamping: 0.46,
-    tireGrip: 11.2,
+    minTurnRadiusMeters: 2.35,
+    maxSteerAngleRad: 0.76,
+    steeringResponseRate: 9.4,
+    steeringReturnRate: 11.2,
+    highSpeedSteerDamping: 0.5,
+    tireGrip: 11.4,
     handbrakeSlipFactor: 0.36,
     offroadSpeedFactor: 0.68,
     offroadDragFactor: 1.78,
     centerOfGravityY: 0.56,
-    suspensionPitchFactor: 0.03,
-    suspensionRollFactor: 0.075,
-    maxLeanAngleRad: 0.05,
+    suspensionPitchFactor: 0.032,
+    suspensionRollFactor: 0.092,
+    maxLeanAngleRad: 0.0,
     isEnclosed: false,
     driverDoorLocalX: -0.82,
     driverDoorLocalZ: 0.4,

@@ -2,6 +2,9 @@ import * as THREE from 'three';
 import type { InputFrameState } from '../input/InputManager.ts';
 import type { StaticAabbCollider } from '../player/PlayerController.ts';
 import type { CameraRigMode } from '../types.ts';
+import { SpatialHashGrid2D } from '../world/SpatialHashGrid.ts';
+
+import type { VehicleFleetCategory } from '../world/VehicleVisualFactory.ts';
 
 export type ThirdPersonCameraPreset = 'close' | 'standard' | 'wide';
 
@@ -14,6 +17,9 @@ export interface VehicleCameraContext {
   length: number;
   height: number;
   isReversing?: boolean;
+  category?: VehicleFleetCategory;
+  steerNorm?: number;
+  forwardSpeedMps?: number;
 }
 
 interface CameraPresetConfig {
@@ -33,6 +39,23 @@ const VEHICLE_PRESET_CONFIGS: Record<ThirdPersonCameraPreset, CameraPresetConfig
   standard: { distance: 7.4, pitch: 0.25, focusHeight: 1.35 },
   wide: { distance: 10.6, pitch: 0.3, focusHeight: 1.65 },
 };
+
+const VEHICLE_CATEGORY_CAMERA_TUNING: Record<
+  VehicleFleetCategory,
+  { distOffset: number; pitchOffset: number; focusLift: number }
+> = {
+  scooter: { distOffset: -1.65, pitchOffset: -0.02, focusLift: 0.92 },
+  motorcycle: { distOffset: -1.55, pitchOffset: -0.02, focusLift: 0.94 },
+  auto_rickshaw: { distOffset: -0.95, pitchOffset: 0.0, focusLift: 1.05 },
+  car: { distOffset: 0.0, pitchOffset: 0.0, focusLift: 1.0 },
+  suv: { distOffset: 0.65, pitchOffset: 0.02, focusLift: 1.18 },
+  delivery: { distOffset: 1.45, pitchOffset: 0.03, focusLift: 1.35 },
+  truck: { distOffset: 3.1, pitchOffset: 0.05, focusLift: 1.68 },
+  bus: { distOffset: 4.8, pitchOffset: 0.07, focusLift: 1.92 },
+};
+
+const BASE_CAMERA_FOV_DEG = 56;
+const MAX_ARCADE_CAMERA_FOV_DEG = 72;
 
 const _targetOffset = new THREE.Vector3();
 const _desiredPos = new THREE.Vector3();
@@ -61,28 +84,52 @@ function intersectRayAabb3D(
   let tmin = 0;
   let tmax = 1;
 
-  const axes: [number, number, number, number][] = [
-    [ox, dx, minX, maxX],
-    [oy, dy, minY, maxY],
-    [oz, dz, minZ, maxZ],
-  ];
-
-  for (let i = 0; i < 3; i++) {
-    const [o, d, bmin, bmax] = axes[i];
-    if (Math.abs(d) < 1e-8) {
-      if (o < bmin || o > bmax) return null;
-    } else {
-      let t1 = (bmin - o) / d;
-      let t2 = (bmax - o) / d;
-      if (t1 > t2) {
-        const tmp = t1;
-        t1 = t2;
-        t2 = tmp;
-      }
-      tmin = Math.max(tmin, t1);
-      tmax = Math.min(tmax, t2);
-      if (tmin > tmax) return null;
+  // X slab
+  if (Math.abs(dx) < 1e-8) {
+    if (ox < minX || ox > maxX) return null;
+  } else {
+    let t1 = (minX - ox) / dx;
+    let t2 = (maxX - ox) / dx;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
     }
+    tmin = Math.max(tmin, t1);
+    tmax = Math.min(tmax, t2);
+    if (tmin > tmax) return null;
+  }
+
+  // Y slab
+  if (Math.abs(dy) < 1e-8) {
+    if (oy < minY || oy > maxY) return null;
+  } else {
+    let t1 = (minY - oy) / dy;
+    let t2 = (maxY - oy) / dy;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    tmin = Math.max(tmin, t1);
+    tmax = Math.min(tmax, t2);
+    if (tmin > tmax) return null;
+  }
+
+  // Z slab
+  if (Math.abs(dz) < 1e-8) {
+    if (oz < minZ || oz > maxZ) return null;
+  } else {
+    let t1 = (minZ - oz) / dz;
+    let t2 = (maxZ - oz) / dz;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    tmin = Math.max(tmin, t1);
+    tmax = Math.min(tmax, t2);
+    if (tmin > tmax) return null;
   }
 
   return tmin >= 0 && tmin <= 1 ? tmin : null;
@@ -107,9 +154,17 @@ export class CameraManager {
   private readonly targetFocus = new THREE.Vector3(8, 2.6, 0);
 
   private colliders: StaticAabbCollider[] = [];
+  private readonly colliderGrid = new SpatialHashGrid2D<StaticAabbCollider>(20);
+  private readonly rayQueryOut: StaticAabbCollider[] = [];
+  private indexedColliderRef: StaticAabbCollider[] | null = null;
+  private indexedColliderLen = -1;
   private groundHeightFn: (x: number, z: number) => number = () => 0.0;
   private distanceScale = 1.0;
   private motionSensitivity = 1.0;
+  private scenicOverrideActive = false;
+  private scenicTargetYaw = Math.PI * 0.5;
+  private scenicTargetPitch = 0.11;
+  private scenicTargetDistance = 4.2;
 
   constructor(aspect: number) {
     this.camera = new THREE.PerspectiveCamera(56, Math.max(0.1, aspect), 0.25, 480);
@@ -122,6 +177,15 @@ export class CameraManager {
   ): void {
     this.colliders = colliders;
     this.groundHeightFn = groundHeightFn;
+    if (colliders !== this.indexedColliderRef || colliders.length !== this.indexedColliderLen) {
+      this.colliderGrid.clear();
+      for (let i = 0; i < colliders.length; i++) {
+        const box = colliders[i];
+        this.colliderGrid.insertAabb(box.minX, box.minZ, box.maxX, box.maxZ, box);
+      }
+      this.indexedColliderRef = colliders;
+      this.indexedColliderLen = colliders.length;
+    }
   }
 
   setDistanceScale(scale: number): void {
@@ -168,6 +232,24 @@ export class CameraManager {
       const cfg = VEHICLE_PRESET_CONFIGS[preset];
       this.targetPitch = cfg.pitch;
       this.targetDistance = cfg.distance * this.distanceScale;
+    }
+  }
+
+  /**
+   * Gently frames a scenic horizon (e.g., sitting on a Kozhikode Beach bench watching sunset)
+   * while yielding cleanly whenever the player manually orbits or stands up.
+   */
+  setScenicTargetOverride(active: boolean, focusHeadingYaw?: number): void {
+    this.scenicOverrideActive = active;
+    if (active) {
+      // Camera sits behind Arjun (cameraYaw = facingHeading + Math.PI looks along facingHeading)
+      if (focusHeadingYaw !== undefined) {
+        this.scenicTargetYaw = normalizeAngle(focusHeadingYaw + Math.PI);
+      } else {
+        this.scenicTargetYaw = Math.PI * 0.5; // Looking West (-X) over Arabian Sea
+      }
+      this.scenicTargetPitch = 0.11;
+      this.scenicTargetDistance = 4.35;
     }
   }
 
@@ -256,52 +338,96 @@ export class CameraManager {
       }
 
       const cfg = VEHICLE_PRESET_CONFIGS[this.thirdPersonPreset];
-      const sizeBoost = Math.max(0, (vehicleCtx.length - 4.0) * 0.55);
-      const speedPullback = Math.min(2.4, vehicleCtx.speedMps * 0.095);
+      const catTune = VEHICLE_CATEGORY_CAMERA_TUNING[vehicleCtx.category ?? 'car'];
+      const sizeBoost = Math.max(0, (vehicleCtx.length - 4.0) * 0.52);
+      const speedMps = Math.max(0, vehicleCtx.speedMps);
+      const speedPullback = Math.min(5.2, Math.pow(speedMps / 24, 0.82) * 1.45);
       const desiredChaseDist = THREE.MathUtils.clamp(
-        (cfg.distance + sizeBoost) * this.distanceScale + speedPullback,
-        3.8,
-        18,
+        (cfg.distance + catTune.distOffset + sizeBoost) * this.distanceScale + speedPullback,
+        3.4,
+        24,
       );
       if (Math.abs(input.zoomDelta) > 0.001) {
         this.targetDistance = THREE.MathUtils.clamp(
           this.targetDistance + input.zoomDelta * 1.4,
-          3.8,
-          18,
+          3.4,
+          24,
         );
       } else {
         this.targetDistance = THREE.MathUtils.damp(this.targetDistance, desiredChaseDist, 5.5, safeDt);
       }
 
-      // Gently re-align behind vehicle heading while moving without fighting player's manual look
-      const desiredFollowYaw = vehicleCtx.heading + Math.PI;
-      if (this.manualLookCooldownSec <= 0 && vehicleCtx.speedMps > 0.8) {
-        const alignLambda = vehicleCtx.isReversing ? 1.2 : 3.2;
+      // Gently re-align behind vehicle heading with subtle cornering look-ahead without fighting manual look
+      const steerLead =
+        (vehicleCtx.steerNorm ?? 0) * (vehicleCtx.isReversing ? 0.06 : -0.11);
+      const desiredFollowYaw = vehicleCtx.heading + Math.PI + steerLead;
+      const desiredFollowPitch = THREE.MathUtils.clamp(cfg.pitch + catTune.pitchOffset, 0.1, 0.7);
+      if (this.manualLookCooldownSec <= 0 && speedMps > 0.6) {
+        const alignLambda = vehicleCtx.isReversing ? 1.4 : 3.4;
         const deltaYaw = normalizeAngle(desiredFollowYaw - this.targetYaw);
         this.targetYaw += deltaYaw * (1 - Math.exp(-alignLambda * safeDt));
-        this.targetPitch = THREE.MathUtils.damp(this.targetPitch, cfg.pitch, 2.2, safeDt);
+        this.targetPitch = THREE.MathUtils.damp(this.targetPitch, desiredFollowPitch, 2.5, safeDt);
       }
 
-      const vehicleFocusH = Math.max(cfg.focusHeight, vehicleCtx.height * 0.52);
+      const vehicleFocusH = Math.max(
+        cfg.focusHeight,
+        catTune.focusLift,
+        vehicleCtx.height * 0.54,
+      );
       this.targetFocus.set(vehicleCtx.x, vehicleCtx.y + vehicleFocusH, vehicleCtx.z);
+
+      // Speed-reactive FOV boost up to 400 km/h (111.11 m/s) scaled by motion comfort setting
+      const ultraSpeedRatio = THREE.MathUtils.clamp((speedMps - 8) / 103, 0, 1);
+      const desiredFov =
+        BASE_CAMERA_FOV_DEG +
+        ultraSpeedRatio * (MAX_ARCADE_CAMERA_FOV_DEG - BASE_CAMERA_FOV_DEG) * this.motionSensitivity;
+      const nextFov = THREE.MathUtils.damp(this.camera.fov, desiredFov, 4.5, safeDt);
+      if (Math.abs(nextFov - this.camera.fov) > 0.05) {
+        this.camera.fov = nextFov;
+        this.camera.updateProjectionMatrix();
+      }
     } else {
       const lookScale = 0.65 + 0.35 * this.motionSensitivity;
-      this.targetYaw -= input.lookDeltaX * 0.0058 * lookScale;
-      this.targetPitch = THREE.MathUtils.clamp(
-        this.targetPitch + input.lookDeltaY * 0.0046 * lookScale,
-        -0.08,
-        1.06,
-      );
-      this.targetDistance = THREE.MathUtils.clamp(
-        this.targetDistance + input.zoomDelta * 1.4,
-        2.9,
-        18,
-      );
+      const hadLook = Math.abs(input.lookDeltaX) > 0.01 || Math.abs(input.lookDeltaY) > 0.01;
+      if (hadLook && this.scenicOverrideActive) {
+        this.scenicOverrideActive = false;
+      }
+      if (this.scenicOverrideActive) {
+        const yawDelta = normalizeAngle(this.scenicTargetYaw - this.targetYaw);
+        this.targetYaw = normalizeAngle(this.targetYaw + yawDelta * (1 - Math.exp(-3.4 * safeDt)));
+        this.targetPitch = THREE.MathUtils.damp(this.targetPitch, this.scenicTargetPitch, 3.2, safeDt);
+        this.targetDistance = THREE.MathUtils.damp(
+          this.targetDistance,
+          this.scenicTargetDistance * this.distanceScale,
+          3.2,
+          safeDt,
+        );
+      } else {
+        this.targetYaw -= input.lookDeltaX * 0.0058 * lookScale;
+        this.targetPitch = THREE.MathUtils.clamp(
+          this.targetPitch + input.lookDeltaY * 0.0046 * lookScale,
+          -0.08,
+          1.06,
+        );
+        this.targetDistance = THREE.MathUtils.clamp(
+          this.targetDistance + input.zoomDelta * 1.4,
+          2.9,
+          18,
+        );
+      }
 
       if (playerPos) {
-        const focusH = CAMERA_PRESET_CONFIGS[this.thirdPersonPreset].focusHeight;
+        const focusH = this.scenicOverrideActive
+          ? 1.24
+          : CAMERA_PRESET_CONFIGS[this.thirdPersonPreset].focusHeight;
         this.targetFocus.set(playerPos.x, playerPos.y + focusH, playerPos.z);
       }
+    }
+
+    if (this.mode !== 'vehicle_chase' && Math.abs(this.camera.fov - BASE_CAMERA_FOV_DEG) > 0.05) {
+      const nextFov = THREE.MathUtils.damp(this.camera.fov, BASE_CAMERA_FOV_DEG, 6, safeDt);
+      this.camera.fov = Math.abs(nextFov - BASE_CAMERA_FOV_DEG) <= 0.05 ? BASE_CAMERA_FOV_DEG : nextFov;
+      this.camera.updateProjectionMatrix();
     }
 
     const dampLambda = 6.5 + 4.5 * this.motionSensitivity;
@@ -333,9 +459,13 @@ export class CameraManager {
 
     let minHitT = 1.0;
     const pad = 0.35;
+    const candidates =
+      this.colliders.length > 16
+        ? this.colliderGrid.queryRadius(fx, fz, desiredDist + 1.5, this.rayQueryOut)
+        : this.colliders;
 
-    for (let i = 0; i < this.colliders.length; i++) {
-      const box = this.colliders[i];
+    for (let i = 0; i < candidates.length; i++) {
+      const box = candidates[i];
       // Quick broad-phase rejection outside camera arm reach
       if (
         fx + desiredDist + 1 < box.minX ||

@@ -22,7 +22,12 @@ import {
   buildKeralaChaiPeedika,
   type ChaiPeedikaInstance,
 } from './KeralaChaiPeedika.ts';
+import type { StreetVendorSpec } from '../types.ts';
+import { STREET_VENDORS_CATALOG } from '../delivery/LifestyleCatalog.ts';
+import { mergeGroupStaticMeshes } from './MeshMergeUtils.ts';
 import type { AnimatedRestaurantInstance } from './RestaurantInteriorFactory.ts';
+import { isPointOnDistrictRoad } from './RoadNetworkGraph.ts';
+import { SpatialHashGrid2D } from './SpatialHashGrid.ts';
 import {
   addBusStopShelter,
   addConstructionSiteProps,
@@ -104,6 +109,7 @@ interface LoadedChunk {
   animatedRestaurants: AnimatedRestaurantInstance[];
   palmBatches: PalmCrownBatch[];
   parkedVehicles: ParkedVehicleEntry[];
+  lodObjects: THREE.LOD[];
 }
 
 const _dummy = new THREE.Object3D();
@@ -145,6 +151,7 @@ export class WorldStreamer {
   };
 
   private activeColliders: StaticAabbCollider[] = [];
+  private readonly colliderGrid = new SpatialHashGrid2D<StaticAabbCollider>(22);
   private activeBuildings: RegisteredBuildingRecord[] = [];
   private activeTeaShops: ChaiPeedikaInstance[] = [];
   private activeRestaurants: AnimatedRestaurantInstance[] = [];
@@ -163,8 +170,13 @@ export class WorldStreamer {
   private pickupBeaconGroup: THREE.Group | null = null;
   private dropoffBeaconGroup: THREE.Group | null = null;
   private readonly floatingBoats: { mesh: THREE.Object3D; baseY: number; phase: number }[] = [];
+  private surfFoamMesh: THREE.Mesh | null = null;
   private readonly warmSpotLights: THREE.PointLight[] = [];
   private simTimeSec = 0;
+  private palmSwayAccumSec = 0;
+  private prevFocusX = 22.5;
+  private prevFocusZ = 2.5;
+  private hasPrevFocus = false;
 
   constructor(mats: MaterialLibrary, preset: GraphicsPresetProfile) {
     this.mats = mats;
@@ -377,18 +389,36 @@ export class WorldStreamer {
     return this.activeColliders;
   }
 
+  queryNearbyColliders(x: number, z: number, radius: number, out: StaticAabbCollider[]): StaticAabbCollider[] {
+    if (this.collidersDirty) {
+      this.rebuildActiveCaches();
+    }
+    return this.colliderGrid.queryRadius(x, z, radius, out);
+  }
+
   private rebuildActiveCaches(): void {
     const mergedColliders: StaticAabbCollider[] = [
-      // Continuous Arabian Sea Seawall barrier along downtown coast x = -69
-      { minX: -70.5, maxX: -68.0, minZ: -290, maxZ: 280 },
+      // Segmented Arabian Sea Seawall barrier along downtown coast x = -69,
+      // leaving 3 clear walkable coastal stair openings at z in [-22,-14], [8,16], [114,122]
+      { minX: -70.5, maxX: -68.0, minZ: -290, maxZ: -22, maxY: 1.35, kind: 'wall' },
+      { minX: -70.5, maxX: -68.0, minZ: -14, maxZ: 8, maxY: 1.35, kind: 'wall' },
+      { minX: -70.5, maxX: -68.0, minZ: 16, maxZ: 114, maxY: 1.35, kind: 'wall' },
+      { minX: -70.5, maxX: -68.0, minZ: 122, maxZ: 280, maxY: 1.35, kind: 'wall' },
     ];
     const mergedBuildings: RegisteredBuildingRecord[] = [];
     const mergedTeaShops: ChaiPeedikaInstance[] = [];
     const mergedRestaurants: AnimatedRestaurantInstance[] = [];
     const mergedParked: ParkedVehicleEntry[] = [];
+    this.colliderGrid.clear();
+    for (let i = 0; i < mergedColliders.length; i++) {
+      const c = mergedColliders[i];
+      this.colliderGrid.insertAabb(c.minX, c.minZ, c.maxX, c.maxZ, c);
+    }
     for (const chunk of this.loadedChunks.values()) {
       for (let i = 0; i < chunk.colliders.length; i++) {
-        mergedColliders.push(chunk.colliders[i]);
+        const c = chunk.colliders[i];
+        mergedColliders.push(c);
+        this.colliderGrid.insertAabb(c.minX, c.minZ, c.maxX, c.maxZ, c);
       }
       for (let i = 0; i < chunk.buildings.length; i++) {
         mergedBuildings.push(chunk.buildings[i]);
@@ -429,6 +459,10 @@ export class WorldStreamer {
         pv.claimed = true;
         this.claimedParkedIds.add(id);
         chunk.group.remove(pv.lod);
+        const lodIdx = chunk.lodObjects.indexOf(pv.lod as THREE.LOD);
+        if (lodIdx >= 0) {
+          chunk.lodObjects.splice(lodIdx, 1);
+        }
         if (pv.colliderIndex >= 0 && pv.colliderIndex < chunk.colliders.length) {
           const removedIdx = pv.colliderIndex;
           chunk.colliders.splice(removedIdx, 1);
@@ -541,6 +575,21 @@ export class WorldStreamer {
     const unloadRadius = radius + 1;
     let changed = false;
 
+    const jumpDist = this.hasPrevFocus
+      ? Math.hypot(focusX - this.prevFocusX, focusZ - this.prevFocusZ)
+      : 0;
+    const velX = dt > 0.001 && this.hasPrevFocus ? (focusX - this.prevFocusX) / dt : 0;
+    const velZ = dt > 0.001 && this.hasPrevFocus ? (focusZ - this.prevFocusZ) / dt : 0;
+    const velLen = Math.hypot(velX, velZ);
+    const dirX = velLen > 0.25 ? velX / velLen : 0;
+    const dirZ = velLen > 0.25 ? velZ / velLen : 0;
+    this.prevFocusX = focusX;
+    this.prevFocusZ = focusZ;
+    this.hasPrevFocus = true;
+
+    const immediateSync = this.loadedChunks.size === 0 || dt === 0 || jumpDist > CHUNK_SIZE_METERS * 1.45;
+    const pendingChunks: { cx: number; cz: number; key: string; priority: number }[] = [];
+
     for (let dx = -radius; dx <= radius; dx++) {
       for (let dz = -radius; dz <= radius; dz++) {
         const cx = center.cx + dx;
@@ -550,12 +599,36 @@ export class WorldStreamer {
         }
         const key = `${cx},${cz}`;
         if (!this.loadedChunks.has(key)) {
-          const built = this.buildChunk(cx, cz);
-          this.loadedChunks.set(key, built);
-          this.chunksGroup.add(built.group);
-          this.collidersDirty = true;
-          changed = true;
+          if (immediateSync) {
+            const built = this.buildChunk(cx, cz);
+            this.loadedChunks.set(key, built);
+            this.chunksGroup.add(built.group);
+            this.collidersDirty = true;
+            changed = true;
+          } else {
+            const offX = cx * CHUNK_SIZE_METERS - focusX;
+            const offZ = cz * CHUNK_SIZE_METERS - focusZ;
+            const dist = Math.hypot(offX, offZ);
+            // Bias toward chunks along velocity direction and immediately under player
+            const forwardAlign = dist > 1 ? (offX * dirX + offZ * dirZ) / dist : 1;
+            const priority = (dx === 0 && dz === 0 ? -1000 : dist) - forwardAlign * 65;
+            pendingChunks.push({ cx, cz, key, priority });
+          }
         }
+      }
+    }
+
+    if (pendingChunks.length > 0) {
+      pendingChunks.sort((a, b) => a.priority - b.priority);
+      const maxBuilds = 1;
+      const limit = Math.min(maxBuilds, pendingChunks.length);
+      for (let i = 0; i < limit; i++) {
+        const item = pendingChunks[i];
+        const built = this.buildChunk(item.cx, item.cz);
+        this.loadedChunks.set(item.key, built);
+        this.chunksGroup.add(built.group);
+        this.collidersDirty = true;
+        changed = true;
       }
     }
 
@@ -571,6 +644,23 @@ export class WorldStreamer {
       }
     }
 
+    if (changed && this.floatingBoats.length > 0) {
+      for (let i = this.floatingBoats.length - 1; i >= 0; i--) {
+        let p: THREE.Object3D | null = this.floatingBoats[i].mesh;
+        let inScene = false;
+        while (p) {
+          if (p === this.chunksGroup) {
+            inScene = true;
+            break;
+          }
+          p = p.parent;
+        }
+        if (!inScene) {
+          this.floatingBoats.splice(i, 1);
+        }
+      }
+    }
+
     if (this.beaconMesh) {
       this.beaconMesh.rotation.y += dt * 1.4;
     }
@@ -583,11 +673,18 @@ export class WorldStreamer {
     if (this.dropoffBeaconGroup && this.dropoffBeaconGroup.visible) {
       this.dropoffBeaconGroup.rotation.y -= dt * 1.4;
     }
-    const nowSec = performance.now() * 0.001;
-    for (let i = 0; i < this.floatingBoats.length; i++) {
-      const b = this.floatingBoats[i];
-      b.mesh.position.y = b.baseY + Math.sin(nowSec * 1.6 + b.phase) * 0.14;
-      b.mesh.rotation.z = Math.sin(nowSec * 1.1 + b.phase) * 0.035;
+    if (this.floatingBoats.length > 0) {
+      const nowSec = performance.now() * 0.001;
+      for (let i = 0; i < this.floatingBoats.length; i++) {
+        const b = this.floatingBoats[i];
+        b.mesh.position.y = b.baseY + Math.sin(nowSec * 1.6 + b.phase) * 0.14;
+        b.mesh.rotation.z = Math.sin(nowSec * 1.1 + b.phase) * 0.035;
+      }
+    }
+    if (this.surfFoamMesh) {
+      this.surfFoamMesh.position.x = -96.2 + Math.sin(this.simTimeSec * 1.15) * 0.85;
+      const mat = this.surfFoamMesh.material as THREE.MeshBasicMaterial;
+      mat.opacity = 0.32 + Math.sin(this.simTimeSec * 1.15 + 0.6) * 0.1;
     }
 
     const teaShops = this.getActiveTeaShops();
@@ -600,25 +697,30 @@ export class WorldStreamer {
       restaurants[i].update(dt, this.simTimeSec, focusX, focusZ, nightGlowFactor);
     }
 
-    // Gentle coastal coconut palm frond breeze sway on chunks close to the camera
+    // Gentle coastal coconut palm frond breeze sway throttled to ~20Hz on nearby chunks
     if (dt > 0) {
-      for (const chunk of this.loadedChunks.values()) {
-        const chunkCenterX = chunk.cx * CHUNK_SIZE_METERS;
-        const chunkCenterZ = chunk.cz * CHUNK_SIZE_METERS;
-        if (Math.hypot(chunkCenterX - focusX, chunkCenterZ - focusZ) > 135) continue;
-        for (let b = 0; b < chunk.palmBatches.length; b++) {
-          const batch = chunk.palmBatches[b];
-          for (let idx = 0; idx < batch.entries.length; idx++) {
-            const p = batch.entries[idx];
-            const sway = Math.sin(this.simTimeSec * 1.35 + p.x * 0.14 + p.z * 0.11) * 0.032;
-            const nod = Math.cos(this.simTimeSec * 1.05 + p.z * 0.17) * 0.024;
-            _dummy.position.set(p.x, p.y, p.z);
-            _dummy.rotation.set(nod, p.rotY, sway);
-            _dummy.scale.setScalar(p.scale);
-            _dummy.updateMatrix();
-            batch.mesh.setMatrixAt(idx, _dummy.matrix);
+      this.palmSwayAccumSec += dt;
+      if (this.palmSwayAccumSec >= 0.05) {
+        this.palmSwayAccumSec = 0;
+        const maxPalmDist = this.preset.tier === 'low' ? 72 : 108;
+        for (const chunk of this.loadedChunks.values()) {
+          const chunkCenterX = chunk.cx * CHUNK_SIZE_METERS;
+          const chunkCenterZ = chunk.cz * CHUNK_SIZE_METERS;
+          if (Math.hypot(chunkCenterX - focusX, chunkCenterZ - focusZ) > maxPalmDist) continue;
+          for (let b = 0; b < chunk.palmBatches.length; b++) {
+            const batch = chunk.palmBatches[b];
+            for (let idx = 0; idx < batch.entries.length; idx++) {
+              const p = batch.entries[idx];
+              const sway = Math.sin(this.simTimeSec * 1.35 + p.x * 0.14 + p.z * 0.11) * 0.032;
+              const nod = Math.cos(this.simTimeSec * 1.05 + p.z * 0.17) * 0.024;
+              _dummy.position.set(p.x, p.y, p.z);
+              _dummy.rotation.set(nod, p.rotY, sway);
+              _dummy.scale.setScalar(p.scale);
+              _dummy.updateMatrix();
+              batch.mesh.setMatrixAt(idx, _dummy.matrix);
+            }
+            batch.mesh.instanceMatrix.needsUpdate = true;
           }
-          batch.mesh.instanceMatrix.needsUpdate = true;
         }
       }
     }
@@ -660,11 +762,11 @@ export class WorldStreamer {
     }
 
     if (camera) {
-      this.chunksGroup.traverse((obj) => {
-        if (obj instanceof THREE.LOD) {
-          obj.update(camera);
+      for (const chunk of this.loadedChunks.values()) {
+        for (let i = 0; i < chunk.lodObjects.length; i++) {
+          chunk.lodObjects[i].update(camera);
         }
-      });
+      }
     }
 
     return changed;
@@ -682,33 +784,80 @@ export class WorldStreamer {
   }
 
   private buildRegionalTerrainAndRoads(): void {
-    // Extended Kozhikode coastal urban plain (land + sand + Arabian Sea)
-    const landGeo = new THREE.PlaneGeometry(620, 740);
+    // Extended Kozhikode coastal urban plain aligned exactly to downtown chunks cx in [-1..3], cz in [-2..2]
+    const landGeo = new THREE.PlaneGeometry(524, 604);
     landGeo.rotateX(-Math.PI / 2);
     const land = new THREE.Mesh(landGeo, this.sharedTerrainMats.landPlainMat);
-    land.position.set(180, -0.02, -10);
+    land.position.set(160, -0.02, 0);
     land.receiveShadow = true;
     this.baseGroup.add(land);
 
-    const sandGeo = new THREE.PlaneGeometry(42, 740);
+    const sandGeo = new THREE.PlaneGeometry(42, 604);
     sandGeo.rotateX(-Math.PI / 2);
     const sand = new THREE.Mesh(sandGeo, this.mats.sandMat);
-    sand.position.set(-88, 0.0, -10);
+    sand.position.set(-88, 0.0, 0);
     sand.receiveShadow = true;
     this.baseGroup.add(sand);
 
-    const seaGeo = new THREE.PlaneGeometry(260, 780, 24, 42);
+    const seaGeo = new THREE.PlaneGeometry(260, 604, 24, 34);
     seaGeo.rotateX(-Math.PI / 2);
     const sea = new THREE.Mesh(seaGeo, this.mats.seaWaterMat);
-    sea.position.set(-228, -0.18, -10);
+    sea.position.set(-228, -0.19, 0);
     this.baseGroup.add(sea);
 
-    // Continuous Seawall Promenade Barrier (-69)
-    const seawall = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.1, 580), this.mats.lateriteMat);
-    seawall.position.set(-69, 0.55, -10);
-    seawall.castShadow = true;
-    seawall.receiveShadow = true;
-    this.baseGroup.add(seawall);
+    // Gentle Arabian Sea shoreline surf foam band
+    const surfGeo = new THREE.PlaneGeometry(4.2, 580);
+    surfGeo.rotateX(-Math.PI / 2);
+    const surfMat = new THREE.MeshBasicMaterial({
+      color: 0xf8fafc,
+      transparent: true,
+      opacity: 0.36,
+      depthWrite: false,
+    });
+    const surf = new THREE.Mesh(surfGeo, surfMat);
+    surf.position.set(-96.2, -0.04, 0);
+    surf.userData.noMerge = true;
+    this.surfFoamMesh = surf;
+    this.baseGroup.add(surf);
+
+    // Segmented Seawall Promenade Barrier (-69) with 3 wide stair openings to Kozhikode Beach sands
+    const seawallSegments: Array<[number, number]> = [
+      [-290, -22],
+      [-14, 8],
+      [16, 114],
+      [122, 280],
+    ];
+    for (const [zStart, zEnd] of seawallSegments) {
+      const segLen = zEnd - zStart;
+      const segCenterZ = (zStart + zEnd) * 0.5;
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.1, segLen), this.mats.lateriteMat);
+      wall.position.set(-69, 0.55, segCenterZ);
+      wall.castShadow = true;
+      wall.receiveShadow = true;
+      this.baseGroup.add(wall);
+    }
+
+    // 3 Coastal Sand-Access Stairways descending from Seawall Promenade to Beach Sands
+    for (const stairZ of [-18, 12, 118]) {
+      const stairGroup = new THREE.Group();
+      stairGroup.position.set(-69, 0, stairZ);
+      for (let s = 0; s < 3; s++) {
+        const step = new THREE.Mesh(
+          new THREE.BoxGeometry(0.65, 0.06 + (2 - s) * 0.05, 7.6),
+          this.mats.sidewalkMat,
+        );
+        step.position.set(-0.6 + s * 0.55, (0.06 + (2 - s) * 0.05) * 0.5, 0);
+        step.receiveShadow = true;
+        stairGroup.add(step);
+      }
+      for (const sideZ of [-3.9, 3.9]) {
+        const curb = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.42, 0.28), this.mats.lateriteMat);
+        curb.position.set(-0.1, 0.21, sideZ);
+        curb.castShadow = true;
+        stairGroup.add(curb);
+      }
+      this.baseGroup.add(stairGroup);
+    }
 
     // Connected Kozhikode City Street Network
     for (const road of KOZHIKODE_ROAD_CORRIDORS) {
@@ -764,6 +913,9 @@ export class WorldStreamer {
         this.baseGroup.add(stripe);
       }
     }
+
+    // Merge static downtown base roads, intersection patches, crosswalks, seawalls, and stairs
+    mergeGroupStaticMeshes(this.baseGroup, { namePrefix: 'base' });
   }
 
   private buildHorizonLandmarks(): void {
@@ -809,6 +961,7 @@ export class WorldStreamer {
 
   private buildChunk(cx: number, cz: number): LoadedChunk {
     const group = new THREE.Group();
+    group.name = `chunk_${cx}_${cz}`;
     const colliders: StaticAabbCollider[] = [];
     const buildings: RegisteredBuildingRecord[] = [];
     const teaShops: ChaiPeedikaInstance[] = [];
@@ -824,6 +977,7 @@ export class WorldStreamer {
     this.loadingParkedCounter = 0;
 
     try {
+      let isDowntownCustom = true;
       if (cx === 0 && cz === 0) {
         this.populateMananchiraCoreChunk(group, colliders, buildings);
       } else if (cx === 0 && cz === 1) {
@@ -845,7 +999,13 @@ export class WorldStreamer {
       } else if (cx === 0 && cz === -2) {
         this.populateNadakkavuChunk(group, colliders, buildings);
       } else {
+        isDowntownCustom = false;
         this.populateOuterDistrictChunk(cx, cz, group, colliders, buildings);
+      }
+
+      // Render highway/arterial exits & rivers on downtown perimeter chunks too so roads never disconnect
+      if (isDowntownCustom) {
+        this.renderChunkDistrictRoadsAndRivers(cx, cz, group, true);
       }
     } finally {
       this.loadingChunkKey = '';
@@ -853,6 +1013,18 @@ export class WorldStreamer {
       this.loadingRestaurantBuffer = null;
       this.loadingPalmBuffer = null;
     }
+
+    for (let i = 0; i < teaShops.length; i++) {
+      teaShops[i].group.userData.noMerge = true;
+    }
+    mergeGroupStaticMeshes(group, { namePrefix: `chunk_${cx}_${cz}` });
+
+    const lodObjects: THREE.LOD[] = [];
+    group.traverse((obj) => {
+      if (obj instanceof THREE.LOD) {
+        lodObjects.push(obj);
+      }
+    });
 
     return {
       key,
@@ -865,6 +1037,7 @@ export class WorldStreamer {
       animatedRestaurants,
       palmBatches,
       parkedVehicles,
+      lodObjects,
     };
   }
 
@@ -892,6 +1065,109 @@ export class WorldStreamer {
     if (animatedRestaurant) {
       this.loadingRestaurantBuffer?.push(animatedRestaurant);
     }
+  }
+
+  private addStreetVendorCart(
+    group: THREE.Group,
+    colliders: StaticAabbCollider[],
+    spec: StreetVendorSpec,
+  ): void {
+    const cart = new THREE.Group();
+    const gy = getGroundHeightAt(spec.x, spec.z);
+    cart.position.set(spec.x, gy, spec.z);
+    cart.rotation.y = spec.rotY;
+
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.78, 1.05), this.mats.teakWoodMat);
+    frame.position.y = 0.62;
+    frame.castShadow = true;
+    frame.receiveShadow = true;
+    cart.add(frame);
+
+    const counterTop = new THREE.Mesh(
+      new THREE.BoxGeometry(2.04, 0.08, 1.18),
+      this.mats.shutterSteelMat,
+    );
+    counterTop.position.y = 1.04;
+    counterTop.castShadow = true;
+    cart.add(counterTop);
+
+    for (const wx of [-0.72, 0.72]) {
+      const wheel = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.24, 0.24, 0.09, 12),
+        this.mats.darkIronMat,
+      );
+      wheel.rotation.x = Math.PI / 2;
+      wheel.position.set(wx, 0.24, 0.54);
+      cart.add(wheel);
+      const wheelBack = wheel.clone();
+      wheelBack.position.z = -0.54;
+      cart.add(wheelBack);
+    }
+
+    // Glass snack display box + warm serving lantern
+    const glassMat = new THREE.MeshStandardMaterial({
+      color: 0xe0f2fe,
+      transparent: true,
+      opacity: 0.52,
+      roughness: 0.15,
+    });
+    const displayCase = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.42, 0.52), glassMat);
+    displayCase.position.set(-0.35, 1.29, 0);
+    cart.add(displayCase);
+
+    const pot = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.2, 0.24, 0.34, 10),
+      this.mats.shutterSteelMat,
+    );
+    pot.position.set(0.45, 1.25, 0);
+    cart.add(pot);
+
+    const lantern = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.26, 0.22), this.mats.streetLampBulbMat);
+    lantern.position.set(0.75, 1.48, 0.28);
+    cart.add(lantern);
+
+    // Umbrella pole & vibrant canopy
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 1.65, 8), this.mats.darkIronMat);
+    pole.position.set(0, 1.86, 0);
+    cart.add(pole);
+
+    const canopyMat = new THREE.MeshStandardMaterial({ color: spec.canopyColor, roughness: 0.65 });
+    const canopy = new THREE.Mesh(new THREE.ConeGeometry(1.45, 0.52, 8), canopyMat);
+    canopy.position.set(0, 2.72, 0);
+    canopy.castShadow = true;
+    cart.add(canopy);
+
+    const signBoard = new THREE.Mesh(
+      new THREE.BoxGeometry(1.65, 0.42, 0.06),
+      this.mats.getSignMaterial(`vendor_${spec.id}`, spec.malayalamName, spec.name, '#1e293b', '#fde68a'),
+    );
+    signBoard.position.set(0, 0.62, 0.56);
+    cart.add(signBoard);
+
+    // Friendly vendor standing behind the cart
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.56, 0.24), canopyMat);
+    torso.position.set(0, 1.15, -0.82);
+    const head = new THREE.Mesh(
+      new THREE.SphereGeometry(0.15, 10, 10),
+      new THREE.MeshStandardMaterial({ color: 0x8d5524, roughness: 0.72 }),
+    );
+    head.position.set(0, 1.6, -0.82);
+    cart.add(torso, head);
+
+    group.add(cart);
+
+    const absCos = Math.abs(Math.cos(spec.rotY));
+    const absSin = Math.abs(Math.sin(spec.rotY));
+    const extX = absCos * 1.05 + absSin * 0.72;
+    const extZ = absSin * 1.05 + absCos * 0.72;
+    colliders.push({
+      minX: spec.x - extX,
+      maxX: spec.x + extX,
+      minZ: spec.z - extZ,
+      maxZ: spec.z + extZ,
+      maxY: gy + 2.4,
+      kind: 'prop',
+    });
   }
 
   private addParkedVehicleWithCollider(
@@ -1330,6 +1606,11 @@ export class WorldStreamer {
     this.addParkedVehicleWithCollider(group, colliders, auto2, 0.68, 1.3, 1.72);
     this.addParkedVehicleWithCollider(group, colliders, car1, 0.88, 1.92, 1.55);
 
+    const mananchiraVendor = STREET_VENDORS_CATALOG.find((v) => v.id === 'vendor_mananchira_sarbath');
+    if (mananchiraVendor) {
+      this.addStreetVendorCart(group, colliders, mananchiraVendor);
+    }
+
     this.addInstancedFoliageAndLamps(
       group,
       [
@@ -1530,6 +1811,11 @@ export class WorldStreamer {
     this.addParkedVehicleWithCollider(group, colliders, auto2, 0.68, 1.3, 1.72);
     this.addParkedVehicleWithCollider(group, colliders, suv, 0.92, 2.15, 1.7);
     this.addParkedVehicleWithCollider(group, colliders, motoSm, 0.4, 1.0, 1.15);
+
+    const smVendor = STREET_VENDORS_CATALOG.find((v) => v.id === 'vendor_sm_halwa_chips');
+    if (smVendor) {
+      this.addStreetVendorCart(group, colliders, smVendor);
+    }
 
     this.addInstancedFoliageAndLamps(
       group,
@@ -1929,6 +2215,7 @@ export class WorldStreamer {
       this.mats.streetLampBulbMat,
     );
     lantern.position.y = 21.3;
+    lantern.userData.noMerge = true;
     this.beaconMesh = lantern;
     lh.add(base, tower, band, lantern);
     group.add(lh);
@@ -2033,6 +2320,12 @@ export class WorldStreamer {
     scoot.position.set(-57.2, 0.02, 12);
     this.addParkedVehicleWithCollider(group, colliders, auto, 0.68, 1.3, 1.72);
     this.addParkedVehicleWithCollider(group, colliders, scoot, 0.36, 0.92, 1.15);
+
+    for (const v of STREET_VENDORS_CATALOG) {
+      if (v.id === 'vendor_beach_ice_orathi' || v.id === 'vendor_beach_kallummakkaya') {
+        this.addStreetVendorCart(group, colliders, v);
+      }
+    }
 
     this.addInstancedFoliageAndLamps(
       group,
@@ -2844,14 +3137,14 @@ export class WorldStreamer {
     const baseY = getHighlandElevationAt(centerX, centerZ);
 
     // 1. Biome-tuned District Chunk Terrain Surface (continuous across all 75km x 55km)
-    const inDowntownBase = centerX >= -140 && centerX <= 460 && centerZ >= -340 && centerZ <= 360;
+    const inDowntownBase = centerX >= -140 && centerX <= 380 && centerZ >= -260 && centerZ <= 260;
     if (!inDowntownBase) {
       const chunkMinX = centerX - CHUNK_SIZE_METERS * 0.5;
       const chunkMaxX = centerX + CHUNK_SIZE_METERS * 0.5;
 
       if (chunkMaxX <= coastX - 24) {
         const seaPatch = new THREE.Mesh(
-          new THREE.PlaneGeometry(CHUNK_SIZE_METERS, CHUNK_SIZE_METERS),
+          new THREE.PlaneGeometry(CHUNK_SIZE_METERS + 2, CHUNK_SIZE_METERS + 2),
           this.mats.seaWaterMat,
         );
         seaPatch.rotation.x = -Math.PI / 2;
@@ -2859,14 +3152,14 @@ export class WorldStreamer {
         group.add(seaPatch);
       } else if (chunkMinX < coastX + 26) {
         const seaPatch = new THREE.Mesh(
-          new THREE.PlaneGeometry(CHUNK_SIZE_METERS, CHUNK_SIZE_METERS),
+          new THREE.PlaneGeometry(CHUNK_SIZE_METERS * 2, CHUNK_SIZE_METERS + 2),
           this.mats.seaWaterMat,
         );
         seaPatch.rotation.x = -Math.PI / 2;
-        seaPatch.position.set(coastX - 60, -0.16, centerZ);
+        seaPatch.position.set(coastX - CHUNK_SIZE_METERS, -0.16, centerZ);
 
         const sandStrip = new THREE.Mesh(
-          new THREE.PlaneGeometry(48, CHUNK_SIZE_METERS),
+          new THREE.PlaneGeometry(54, CHUNK_SIZE_METERS + 2),
           this.mats.sandMat,
         );
         sandStrip.rotation.x = -Math.PI / 2;
@@ -2874,11 +3167,11 @@ export class WorldStreamer {
         sandStrip.receiveShadow = true;
 
         const landEast = new THREE.Mesh(
-          new THREE.PlaneGeometry(CHUNK_SIZE_METERS, CHUNK_SIZE_METERS),
+          new THREE.PlaneGeometry(CHUNK_SIZE_METERS * 1.4, CHUNK_SIZE_METERS + 2),
           this.mats.grassMat,
         );
         landEast.rotation.x = -Math.PI / 2;
-        landEast.position.set(coastX + 60, -0.02, centerZ);
+        landEast.position.set(coastX + CHUNK_SIZE_METERS * 0.7, -0.02, centerZ);
         landEast.receiveShadow = true;
 
         group.add(seaPatch, sandStrip, landEast);
@@ -2892,7 +3185,7 @@ export class WorldStreamer {
                 ? this.sharedTerrainMats.coastalGroundMat
                 : this.sharedTerrainMats.landPlainMat;
         const pad = new THREE.Mesh(
-          new THREE.PlaneGeometry(CHUNK_SIZE_METERS + 1, CHUNK_SIZE_METERS + 1),
+          new THREE.PlaneGeometry(CHUNK_SIZE_METERS + 2, CHUNK_SIZE_METERS + 2),
           terrainMat,
         );
         pad.rotation.x = -Math.PI / 2;
@@ -2902,96 +3195,8 @@ export class WorldStreamer {
       }
     }
 
-    // 2. Render River Segments
-    const riverSegs = KOZHIKODE_SPATIAL_BUCKETS.riverBuckets.get(key) ?? [];
-    for (const rSeg of riverSegs) {
-      const len = Math.hypot(rSeg.bx - rSeg.ax, rSeg.bz - rSeg.az);
-      if (len < 1) continue;
-      const midX = (rSeg.ax + rSeg.bx) * 0.5;
-      const midZ = (rSeg.az + rSeg.bz) * 0.5;
-      const angle = Math.atan2(rSeg.bx - rSeg.ax, rSeg.bz - rSeg.az);
-      const riverMesh = new THREE.Mesh(
-        new THREE.PlaneGeometry(rSeg.widthWorld, len + 12),
-        this.mats.tankWaterMat,
-      );
-      riverMesh.rotation.x = -Math.PI / 2;
-      riverMesh.rotation.z = -angle;
-      riverMesh.position.set(midX, Math.max(0.01, baseY - 0.01), midZ);
-      group.add(riverMesh);
-    }
-
-    // 3. Render Connected GeoJSON Highway & District Road Segments
-    const roadSegs = KOZHIKODE_SPATIAL_BUCKETS.roadBuckets.get(key) ?? [];
-    const seenEdges = new Set<string>();
-    for (const seg of roadSegs) {
-      if (seenEdges.has(seg.edgeId)) continue;
-      seenEdges.add(seg.edgeId);
-
-      const fullLen = Math.hypot(seg.bx - seg.ax, seg.bz - seg.az);
-      if (fullLen < 1) continue;
-      const midX = (seg.ax + seg.bx) * 0.5;
-      const midZ = (seg.az + seg.bz) * 0.5;
-      const yaw = Math.atan2(seg.bx - seg.ax, seg.bz - seg.az);
-      const roadY = getGroundHeightAt(midX, midZ);
-
-      const segChunks = Math.max(1, Math.ceil(fullLen / CHUNK_SIZE_METERS));
-      let drewAnySub = false;
-      for (let s = 0; s < segChunks; s++) {
-        const t0 = s / segChunks;
-        const t1 = (s + 1) / segChunks;
-        const sx = seg.ax + (seg.bx - seg.ax) * ((t0 + t1) * 0.5);
-        const sz = seg.az + (seg.bz - seg.az) * ((t0 + t1) * 0.5);
-        const sc = worldToChunkCoords(sx, sz);
-        if (sc.cx !== cx || sc.cz !== cz) continue;
-
-        const subLen = fullLen / segChunks + 4;
-        const sy = getGroundHeightAt(sx, sz);
-        const roadMesh = new THREE.Mesh(
-          new THREE.PlaneGeometry(seg.widthWorld, subLen),
-          this.mats.asphaltMat,
-        );
-        roadMesh.rotation.x = -Math.PI / 2;
-        roadMesh.rotation.z = -yaw;
-        roadMesh.position.set(sx, sy + 0.03, sz);
-        roadMesh.receiveShadow = true;
-        group.add(roadMesh);
-
-        const stripe = new THREE.Mesh(
-          new THREE.PlaneGeometry(0.28, subLen * 0.85),
-          this.mats.stripeMat,
-        );
-        stripe.rotation.x = -Math.PI / 2;
-        stripe.rotation.z = -yaw;
-        stripe.position.set(sx, sy + 0.045, sz);
-        group.add(stripe);
-
-        if (seg.isBridge) {
-          const parapetOffset = seg.widthWorld * 0.5 + 0.35;
-          const perpX = Math.cos(yaw) * parapetOffset;
-          const perpZ = -Math.sin(yaw) * parapetOffset;
-          for (const side of [-1, 1]) {
-            const rail = new THREE.Mesh(
-              new THREE.BoxGeometry(0.45, 0.95, Math.min(subLen, 44)),
-              this.mats.lateriteMat,
-            );
-            rail.position.set(sx + perpX * side, sy + 0.5, sz + perpZ * side);
-            rail.rotation.y = yaw;
-            group.add(rail);
-          }
-        }
-        drewAnySub = true;
-      }
-      if (!drewAnySub && Math.hypot(midX - centerX, midZ - centerZ) < CHUNK_SIZE_METERS) {
-        const roadMesh = new THREE.Mesh(
-          new THREE.PlaneGeometry(seg.widthWorld, Math.min(fullLen, CHUNK_SIZE_METERS)),
-          this.mats.asphaltMat,
-        );
-        roadMesh.rotation.x = -Math.PI / 2;
-        roadMesh.rotation.z = -yaw;
-        roadMesh.position.set(midX, roadY + 0.03, midZ);
-        group.add(roadMesh);
-      }
-    }
+    // 2 & 3. Render Rivers and Connected GeoJSON Highway & District Road Segments
+    this.renderChunkDistrictRoadsAndRivers(cx, cz, group, false);
 
     // 4. Populate Verified District Towns, Medical College, Beaches, & Landmarks
     const places = KOZHIKODE_SPATIAL_BUCKETS.placeBuckets.get(key) ?? [];
@@ -3109,11 +3314,13 @@ export class WorldStreamer {
       }
     }
 
-    // 5. Biome-specific Kerala Foliage & Rural Homesteads
-    const treeX = Math.max(coastX + 12, centerX + 18);
+    // 5. Biome-specific Kerala Foliage & Rural Homesteads (only on actual inland chunks outside downtown)
+    const rawTreeX = centerX + 18;
+    const isInlandChunk = !inDowntownBase && rawTreeX > coastX + 16;
+    const treeX = rawTreeX;
     const treeZ = centerZ - 14;
     const treeY = getGroundHeightAt(treeX, treeZ);
-    if (biome === 'highland') {
+    if (biome === 'highland' && isInlandChunk) {
       this.addInstancedFoliageAndLamps(
         group,
         [[treeX - 14, treeY, treeZ + 12, 0.9]],
@@ -3128,8 +3335,8 @@ export class WorldStreamer {
         rocks: [[treeX - 22, treeY, treeZ + 4, 1.6], [treeX + 24, treeY, treeZ - 8, 1.8]],
         shrubs: [[treeX - 8, treeY, treeZ - 10, 1.4], [treeX + 12, treeY, treeZ + 16, 1.3]],
       });
-    } else if (treeX > coastX + 4) {
-      if (places.length === 0) {
+    } else if (isInlandChunk) {
+      if (places.length === 0 && !isPointOnDistrictRoad(treeX, treeZ).onRoad) {
         this.addSidewalkPad(group, treeX, treeZ, 24, 20, treeY + 0.06);
         this.placeBuilding(group, colliders, buildings, {
           id: `bldg_rural_${cx}_${cz}`,
@@ -3156,10 +3363,135 @@ export class WorldStreamer {
           [treeX - 15, treeY, treeZ + 12, 1.04],
           [treeX + 15, treeY, treeZ - 12, 0.98],
           [treeX + 22, treeY, treeZ + 20, 1.08],
+          [treeX - 24, treeY, treeZ - 22, 0.94],
         ],
-        [[treeX - 14, treeY, treeZ - 14, 0.95]],
+        [
+          [treeX - 14, treeY, treeZ - 14, 0.95],
+          [treeX + 26, treeY, treeZ + 10, 1.12],
+        ],
         [[treeX - 16, treeY, treeZ + 16, 0]],
       );
+    }
+  }
+
+  private renderChunkDistrictRoadsAndRivers(
+    cx: number,
+    cz: number,
+    group: THREE.Group,
+    skipInternalDowntownOnly: boolean,
+  ): void {
+    const key = `${cx},${cz}`;
+    const centerX = cx * CHUNK_SIZE_METERS;
+    const centerZ = cz * CHUNK_SIZE_METERS;
+    const baseY = getHighlandElevationAt(centerX, centerZ);
+
+    // River Segments
+    if (!skipInternalDowntownOnly) {
+      const riverSegs = KOZHIKODE_SPATIAL_BUCKETS.riverBuckets.get(key) ?? [];
+      for (const rSeg of riverSegs) {
+        const len = Math.hypot(rSeg.bx - rSeg.ax, rSeg.bz - rSeg.az);
+        if (len < 1) continue;
+        const midX = (rSeg.ax + rSeg.bx) * 0.5;
+        const midZ = (rSeg.az + rSeg.bz) * 0.5;
+        const angle = Math.atan2(rSeg.bx - rSeg.ax, rSeg.bz - rSeg.az);
+        const riverGeo = new THREE.PlaneGeometry(rSeg.widthWorld, len + 12);
+        riverGeo.rotateX(-Math.PI / 2);
+        const riverMesh = new THREE.Mesh(riverGeo, this.mats.tankWaterMat);
+        riverMesh.rotation.y = angle;
+        riverMesh.position.set(midX, Math.max(0.01, baseY - 0.01), midZ);
+        group.add(riverMesh);
+      }
+    }
+
+    // Connected GeoJSON Highway & District Road Segments (terrain-sloped 30m sub-strips)
+    const roadSegs = KOZHIKODE_SPATIAL_BUCKETS.roadBuckets.get(key) ?? [];
+    const seenEdges = new Set<string>();
+    for (const seg of roadSegs) {
+      if (seenEdges.has(seg.edgeId)) continue;
+      seenEdges.add(seg.edgeId);
+
+      // Inside custom downtown chunks, skip internal j_* -> j_* grid edges already laid in baseGroup
+      if (skipInternalDowntownOnly) {
+        const parts = seg.edgeId.split('_j_');
+        if (parts.length >= 3) continue;
+      }
+
+      const fullLen = Math.hypot(seg.bx - seg.ax, seg.bz - seg.az);
+      if (fullLen < 1) continue;
+      const yaw = Math.atan2(seg.bx - seg.ax, seg.bz - seg.az);
+
+      const segSubs = Math.max(1, Math.ceil(fullLen / 30));
+      let drewAnySub = false;
+      for (let s = 0; s < segSubs; s++) {
+        const t0 = s / segSubs;
+        const t1 = (s + 1) / segSubs;
+        const ax0 = seg.ax + (seg.bx - seg.ax) * t0;
+        const az0 = seg.az + (seg.bz - seg.az) * t0;
+        const ax1 = seg.ax + (seg.bx - seg.ax) * t1;
+        const az1 = seg.az + (seg.bz - seg.az) * t1;
+        const sx = (ax0 + ax1) * 0.5;
+        const sz = (az0 + az1) * 0.5;
+
+        const sc = worldToChunkCoords(sx, sz);
+        if (sc.cx !== cx || sc.cz !== cz) continue;
+
+        const subHorizLen = fullLen / segSubs;
+        const y0 = getGroundHeightAt(ax0, az0);
+        const y1 = getGroundHeightAt(ax1, az1);
+        const sy = (y0 + y1) * 0.5;
+        const dy = y1 - y0;
+        const pitch = -Math.atan2(dy, Math.max(0.1, subHorizLen));
+        const slopedLen = Math.hypot(subHorizLen, dy) + 3.0;
+
+        const roadGeo = new THREE.PlaneGeometry(seg.widthWorld, slopedLen);
+        roadGeo.rotateX(-Math.PI / 2);
+        const roadMesh = new THREE.Mesh(roadGeo, this.mats.asphaltMat);
+        roadMesh.rotation.order = 'YXZ';
+        roadMesh.rotation.y = yaw;
+        roadMesh.rotation.x = pitch;
+        roadMesh.position.set(sx, sy + 0.03, sz);
+        roadMesh.receiveShadow = true;
+        group.add(roadMesh);
+
+        const stripeGeo = new THREE.PlaneGeometry(0.28, slopedLen * 0.84);
+        stripeGeo.rotateX(-Math.PI / 2);
+        const stripe = new THREE.Mesh(stripeGeo, this.mats.stripeMat);
+        stripe.rotation.order = 'YXZ';
+        stripe.rotation.y = yaw;
+        stripe.rotation.x = pitch;
+        stripe.position.set(sx, sy + 0.045, sz);
+        group.add(stripe);
+
+        if (seg.isBridge) {
+          const parapetOffset = seg.widthWorld * 0.5 + 0.35;
+          const perpX = Math.cos(yaw) * parapetOffset;
+          const perpZ = -Math.sin(yaw) * parapetOffset;
+          for (const side of [-1, 1]) {
+            const rail = new THREE.Mesh(
+              new THREE.BoxGeometry(0.45, 0.95, Math.min(slopedLen, 32)),
+              this.mats.lateriteMat,
+            );
+            rail.position.set(sx + perpX * side, sy + 0.5, sz + perpZ * side);
+            rail.rotation.order = 'YXZ';
+            rail.rotation.y = yaw;
+            rail.rotation.x = pitch;
+            group.add(rail);
+          }
+        }
+        drewAnySub = true;
+      }
+
+      const midX = (seg.ax + seg.bx) * 0.5;
+      const midZ = (seg.az + seg.bz) * 0.5;
+      if (!drewAnySub && !skipInternalDowntownOnly && Math.hypot(midX - centerX, midZ - centerZ) < CHUNK_SIZE_METERS) {
+        const roadY = getGroundHeightAt(midX, midZ);
+        const roadGeo = new THREE.PlaneGeometry(seg.widthWorld, Math.min(fullLen, CHUNK_SIZE_METERS));
+        roadGeo.rotateX(-Math.PI / 2);
+        const roadMesh = new THREE.Mesh(roadGeo, this.mats.asphaltMat);
+        roadMesh.rotation.y = yaw;
+        roadMesh.position.set(midX, roadY + 0.03, midZ);
+        group.add(roadMesh);
+      }
     }
   }
 }

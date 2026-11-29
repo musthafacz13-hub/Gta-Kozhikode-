@@ -4,24 +4,51 @@ import type {
   VehicleDamageState,
   VehicleGearState,
   VehicleGroundSurface,
+  VehicleSpeedMode,
+  VehicleSteeringMechanism,
+  VehicleUpgradeId,
 } from '../types.ts';
+import { VEHICLE_UPGRADES_CATALOG } from '../delivery/LifestyleCatalog.ts';
 import { getCoastlineXAtZ } from '../world/GeoProjection.ts';
 import {
   KOZHIKODE_ROAD_CORRIDORS,
   KOZHIKODE_WORLD_BOUNDS,
 } from '../world/KozhikodeGeography.ts';
 import { isPointOnDistrictRoad } from '../world/RoadNetworkGraph.ts';
+import { SpatialHashGrid2D } from '../world/SpatialHashGrid.ts';
 import type { VehicleModelId } from '../world/VehicleVisualFactory.ts';
 import {
   getVehiclePhysicsProfile,
   type VehiclePhysicsProfile,
 } from './VehiclePhysicsProfiles.ts';
 
+const colliderGridCache = new WeakMap<
+  StaticAabbCollider[],
+  { length: number; grid: SpatialHashGrid2D<StaticAabbCollider> }
+>();
+
+function getOrBuildColliderGrid(colliders: StaticAabbCollider[]): SpatialHashGrid2D<StaticAabbCollider> {
+  let cached = colliderGridCache.get(colliders);
+  if (!cached || cached.length !== colliders.length) {
+    const grid = cached?.grid ?? new SpatialHashGrid2D<StaticAabbCollider>(20);
+    grid.clear();
+    for (let i = 0; i < colliders.length; i++) {
+      const box = colliders[i];
+      grid.insertAabb(box.minX, box.minZ, box.maxX, box.maxZ, box);
+    }
+    cached = { length: colliders.length, grid };
+    colliderGridCache.set(colliders, cached);
+  }
+  return cached.grid;
+}
+
 export interface VehicleControlInput {
   throttle: number; // 0..1
-  brakeReverse: number; // 0..1
+  brakeReverse: number; // 0..1 (combined brake + reverse hysteresis)
   steer: number; // -1 (left) .. +1 (right)
   handbrake: boolean;
+  brake?: number; // 0..1 dedicated brake-only (never shifts into reverse)
+  reverse?: number; // 0..1 dedicated reverse control
 }
 
 export interface VehicleCollisionEvent {
@@ -62,6 +89,7 @@ export interface VehicleStepEnvironment {
 export interface VehicleDriveState {
   modelId: VehicleModelId;
   profile: VehiclePhysicsProfile;
+  steeringMechanism: VehicleSteeringMechanism;
   x: number;
   y: number;
   z: number;
@@ -70,8 +98,11 @@ export interface VehicleDriveState {
   lateralSpeedMps: number;
   speedMps: number;
   speedKmh: number;
+  maxSpeedKmh: number;
   steerAngleRad: number;
   steerNorm: number;
+  steeringWheelAngleRad: number;
+  handlebarAngleRad: number;
   throttleNorm: number;
   brakeNorm: number;
   handbrakeActive: boolean;
@@ -80,6 +111,7 @@ export interface VehicleDriveState {
   wheelSpinAngle: number;
   chassisPitchRad: number;
   chassisRollRad: number;
+  suspensionHeaveMeters: number;
   leanAngleRad: number;
   groundSlopePitchRad: number;
   surface: VehicleGroundSurface;
@@ -168,7 +200,9 @@ function getDamagePerformanceMultiplier(damageState: VehicleDamageState): {
  * scooters, motorcycles, auto-rickshaws, delivery vans, trucks, and Kerala buses.
  */
 export class VehicleController {
+  readonly baseProfile: VehiclePhysicsProfile;
   profile: VehiclePhysicsProfile;
+  private appliedUpgrades: VehicleUpgradeId[] = [];
   x = 0;
   y = 0.02;
   z = 0;
@@ -177,9 +211,12 @@ export class VehicleController {
   forwardSpeedMps = 0;
   lateralSpeedMps = 0;
   steerAngleRad = 0;
+  steeringWheelAngleRad = 0;
+  handlebarAngleRad = 0;
   wheelSpinAngle = 0;
   chassisPitchRad = 0;
   chassisRollRad = 0;
+  suspensionHeaveMeters = 0;
   leanAngleRad = 0;
   groundSlopePitchRad = 0;
   surface: VehicleGroundSurface = 'asphalt';
@@ -188,20 +225,26 @@ export class VehicleController {
   damageState: VehicleDamageState = 'undamaged';
   gear: VehicleGearState = 'PARKED';
 
+  private speedMode: VehicleSpeedMode = 'realistic';
+  private maxSpeedLimitKmh = 400;
+  private suspensionPhase = 0;
   private reverseEngageDelaySec = 0;
   private reverseEngaged = false;
   private collisionCooldownSec = 0;
   private lastThrottle = 0;
   private lastBrake = 0;
+  private lastSteerInput = 0;
   private lastHandbrake = false;
   private lastDrifting = false;
+  private readonly colliderQueryOut: StaticAabbCollider[] = [];
 
   constructor(
     modelId: VehicleModelId,
     initialPos?: { x: number; y: number; z: number; heading: number },
     initialDamageHealth = 100,
   ) {
-    this.profile = getVehiclePhysicsProfile(modelId);
+    this.baseProfile = getVehiclePhysicsProfile(modelId);
+    this.profile = { ...this.baseProfile };
     if (initialPos) {
       this.x = initialPos.x;
       this.y = initialPos.y;
@@ -209,6 +252,67 @@ export class VehicleController {
       this.heading = normalizeAngle(initialPos.heading);
     }
     this.setDamageHealth(initialDamageHealth);
+  }
+
+  setSpeedConfig(config: { speedMode?: VehicleSpeedMode; maxSpeedKmh?: number }): void {
+    if (config.speedMode === 'realistic' || config.speedMode === 'arcade') {
+      this.speedMode = config.speedMode;
+    }
+    if (typeof config.maxSpeedKmh === 'number' && Number.isFinite(config.maxSpeedKmh)) {
+      this.maxSpeedLimitKmh = Math.round(THREE.MathUtils.clamp(config.maxSpeedKmh, 40, 400));
+    }
+  }
+
+  getSpeedConfig(): { speedMode: VehicleSpeedMode; maxSpeedKmh: number } {
+    return {
+      speedMode: this.speedMode,
+      maxSpeedKmh: this.maxSpeedLimitKmh,
+    };
+  }
+
+  getConfiguredTopSpeedMps(): number {
+    const limitMps = THREE.MathUtils.clamp(this.maxSpeedLimitKmh, 40, 400) / 3.6;
+    if (this.speedMode === 'arcade') {
+      return limitMps;
+    }
+    return Math.min(this.profile.maxForwardSpeedMps, limitMps);
+  }
+
+  applyUpgrades(upgrades: ReadonlyArray<VehicleUpgradeId>): void {
+    const unique: VehicleUpgradeId[] = [];
+    let speedMul = 1;
+    let accelMul = 1;
+    let brakeMul = 1;
+    let gripMul = 1;
+    let offroadMul = 1;
+
+    for (let i = 0; i < upgrades.length; i++) {
+      const id = upgrades[i];
+      if (unique.includes(id)) continue;
+      const spec = VEHICLE_UPGRADES_CATALOG.find((u) => u.id === id);
+      if (!spec) continue;
+      unique.push(id);
+      speedMul *= spec.speedMultiplier;
+      accelMul *= spec.accelMultiplier;
+      brakeMul *= spec.brakeMultiplier;
+      gripMul *= spec.gripMultiplier;
+      offroadMul *= spec.offroadMultiplier;
+    }
+
+    this.appliedUpgrades = unique;
+    this.profile = {
+      ...this.baseProfile,
+      maxForwardSpeedMps: Number((this.baseProfile.maxForwardSpeedMps * speedMul).toFixed(2)),
+      accelerationMps2: Number((this.baseProfile.accelerationMps2 * accelMul).toFixed(2)),
+      brakeForceMps2: Number((this.baseProfile.brakeForceMps2 * brakeMul).toFixed(2)),
+      handbrakeForceMps2: Number((this.baseProfile.handbrakeForceMps2 * brakeMul).toFixed(2)),
+      tireGrip: Number((this.baseProfile.tireGrip * gripMul).toFixed(2)),
+      offroadSpeedFactor: Math.min(0.96, Number((this.baseProfile.offroadSpeedFactor * offroadMul).toFixed(2))),
+    };
+  }
+
+  getAppliedUpgrades(): ReadonlyArray<VehicleUpgradeId> {
+    return this.appliedUpgrades;
   }
 
   setDamageHealth(health: number): void {
@@ -224,8 +328,11 @@ export class VehicleController {
     this.forwardSpeedMps = 0;
     this.lateralSpeedMps = 0;
     this.steerAngleRad = 0;
+    this.steeringWheelAngleRad = 0;
+    this.handlebarAngleRad = 0;
     this.chassisPitchRad = 0;
     this.chassisRollRad = 0;
+    this.suspensionHeaveMeters = 0;
     this.leanAngleRad = 0;
     this.gear = 'PARKED';
     this.reverseEngaged = false;
@@ -239,14 +346,18 @@ export class VehicleController {
     this.forwardSpeedMps = 0;
     this.lateralSpeedMps = 0;
     this.steerAngleRad = 0;
+    this.steeringWheelAngleRad = 0;
+    this.handlebarAngleRad = 0;
     this.chassisPitchRad = 0;
     this.chassisRollRad = 0;
+    this.suspensionHeaveMeters = 0;
     this.leanAngleRad = 0;
     this.gear = 'PARKED';
     this.reverseEngaged = false;
     this.reverseEngageDelaySec = 0;
     this.lastThrottle = 0;
     this.lastBrake = 0;
+    this.lastSteerInput = 0;
     this.lastHandbrake = false;
     this.lastDrifting = false;
     if (groundHeightFn) {
@@ -265,11 +376,15 @@ export class VehicleController {
 
     const throttle = hasDriver ? THREE.MathUtils.clamp(input.throttle, 0, 1) : 0;
     const brakeReverse = hasDriver ? THREE.MathUtils.clamp(input.brakeReverse, 0, 1) : 0;
+    const brakeOnly = hasDriver ? THREE.MathUtils.clamp(input.brake ?? 0, 0, 1) : 0;
+    const explicitReverse = hasDriver ? THREE.MathUtils.clamp(input.reverse ?? 0, 0, 1) : 0;
     const rawSteer = hasDriver ? THREE.MathUtils.clamp(input.steer, -1, 1) : 0;
     const handbrake = hasDriver ? Boolean(input.handbrake) : true;
 
+    const effectiveBrakeSignal = Math.max(brakeReverse, brakeOnly, explicitReverse);
     this.lastThrottle = throttle;
-    this.lastBrake = brakeReverse;
+    this.lastBrake = effectiveBrakeSignal;
+    this.lastSteerInput = rawSteer;
     this.lastHandbrake = handbrake;
 
     this.surface = resolveVehicleSurface(this.x, this.z, env.groundHeightFn);
@@ -292,16 +407,21 @@ export class VehicleController {
           ? this.profile.offroadDragFactor
           : 1.0;
 
-    const effectiveMaxFwd = this.profile.maxForwardSpeedMps * surfaceSpeedScale * dmgPerf.speedScale;
-    const effectiveMaxRev = this.profile.maxReverseSpeedMps * (isOffroad ? 0.85 : 1.0) * dmgPerf.speedScale;
+    const baseConfiguredTop = this.getConfiguredTopSpeedMps();
+    const effectiveMaxFwd = baseConfiguredTop * surfaceSpeedScale * dmgPerf.speedScale;
+    const effectiveMaxRev =
+      this.profile.maxReverseSpeedMps * (isOffroad ? 0.85 : 1.0) * dmgPerf.speedScale;
 
-    // 1. Gear / Reverse Hysteresis (prevents instant flip between high forward speed and reverse)
+    // 1. Longitudinal Powertrain: Handbrake, Dedicated Brake, Dedicated Reverse, or Combined Brake/Reverse
     const speedBefore = this.forwardSpeedMps;
     let isBraking = false;
 
     if (handbrake) {
       const sign = Math.sign(this.forwardSpeedMps);
-      const decel = this.profile.handbrakeForceMps2 * (isOffroad ? 0.85 : 1.0);
+      const decel =
+        this.profile.handbrakeForceMps2 *
+        (Math.abs(speedBefore) > 35 ? 1.85 : 1.0) *
+        (isOffroad ? 0.85 : 1.0);
       if (Math.abs(this.forwardSpeedMps) <= decel * safeDt) {
         this.forwardSpeedMps = 0;
       } else {
@@ -310,16 +430,43 @@ export class VehicleController {
       isBraking = Math.abs(speedBefore) > 0.2;
       this.reverseEngaged = false;
       this.reverseEngageDelaySec = 0;
-    } else if (brakeReverse > 0.05 && throttle <= 0.05) {
+    } else if (brakeOnly > 0.05 && throttle <= 0.05 && explicitReverse <= 0.05) {
+      // Dedicated progressive Brake pedal: decelerates cleanly down to standstill without reversing
+      isBraking = true;
+      this.reverseEngaged = false;
+      this.reverseEngageDelaySec = 0;
+      const highSpeedBrakeBoost = 1 + Math.min(1.4, Math.abs(speedBefore) / 45);
+      const decel = this.profile.brakeForceMps2 * highSpeedBrakeBoost * brakeOnly;
+      if (Math.abs(this.forwardSpeedMps) <= decel * safeDt) {
+        this.forwardSpeedMps = 0;
+      } else {
+        this.forwardSpeedMps -= Math.sign(this.forwardSpeedMps) * decel * safeDt;
+      }
+    } else if ((explicitReverse > 0.05 || brakeReverse > 0.05) && throttle <= 0.05) {
+      const revEffort = Math.max(explicitReverse, brakeReverse);
       if (this.forwardSpeedMps > 0.45) {
-        // Braking cleanly from forward motion first
+        // Braking cleanly from forward motion before engaging reverse
         isBraking = true;
         this.reverseEngaged = false;
         this.reverseEngageDelaySec = 0;
-        const decel = this.profile.brakeForceMps2 * brakeReverse;
+        const highSpeedBrakeBoost = 1 + Math.min(1.4, this.forwardSpeedMps / 45);
+        const decel = this.profile.brakeForceMps2 * highSpeedBrakeBoost * revEffort;
         this.forwardSpeedMps = Math.max(0, this.forwardSpeedMps - decel * safeDt);
+      } else if (explicitReverse > 0.05) {
+        // Dedicated reverse button engages smoothly without artificial wait once stopped/slow
+        if (this.forwardSpeedMps > 0) {
+          this.forwardSpeedMps = Math.max(0, this.forwardSpeedMps - this.profile.brakeForceMps2 * safeDt);
+        }
+        this.reverseEngaged = true;
+        const targetRev = -effectiveMaxRev * explicitReverse;
+        if (this.forwardSpeedMps > targetRev) {
+          this.forwardSpeedMps = Math.max(
+            targetRev,
+            this.forwardSpeedMps - this.profile.reverseAccelMps2 * explicitReverse * safeDt,
+          );
+        }
       } else {
-        // Near standstill: engage reverse smoothly after short deliberate hold
+        // Near standstill on combined brakeReverse: engage reverse after short deliberate hold
         if (!this.reverseEngaged) {
           this.reverseEngageDelaySec += safeDt;
           if (this.forwardSpeedMps > 0) {
@@ -343,14 +490,26 @@ export class VehicleController {
       if (this.forwardSpeedMps < -0.45) {
         // Braking from reverse before accelerating forward
         isBraking = true;
-        this.forwardSpeedMps = Math.min(0, this.forwardSpeedMps + this.profile.brakeForceMps2 * throttle * safeDt);
+        this.forwardSpeedMps = Math.min(
+          0,
+          this.forwardSpeedMps + this.profile.brakeForceMps2 * throttle * safeDt,
+        );
       } else {
         this.reverseEngaged = false;
         this.reverseEngageDelaySec = 0;
-        // Torque curve drops slightly near top speed for realistic top-end feel
-        const speedRatio = THREE.MathUtils.clamp(Math.max(0, this.forwardSpeedMps) / Math.max(1, effectiveMaxFwd), 0, 1);
+        const speedRatio = THREE.MathUtils.clamp(
+          Math.max(0, this.forwardSpeedMps) / Math.max(1, effectiveMaxFwd),
+          0,
+          1,
+        );
+        // Scale powertrain smoothly when arcade/high-speed ceiling > baseline top speed
+        const arcadeAccelBoost =
+          this.speedMode === 'arcade' && effectiveMaxFwd > this.profile.maxForwardSpeedMps
+            ? Math.min(3.8, 1 + (effectiveMaxFwd / Math.max(1, this.profile.maxForwardSpeedMps) - 1) * 0.65)
+            : 1.0;
         const torqueScale = 1.0 - speedRatio * 0.42;
-        const accel = this.profile.accelerationMps2 * dmgPerf.accelScale * torqueScale * throttle;
+        const accel =
+          this.profile.accelerationMps2 * arcadeAccelBoost * dmgPerf.accelScale * torqueScale * throttle;
         this.forwardSpeedMps = Math.min(effectiveMaxFwd, this.forwardSpeedMps + accel * safeDt);
       }
     } else {
@@ -361,29 +520,39 @@ export class VehicleController {
       const speedAbs = Math.abs(this.forwardSpeedMps);
       if (speedAbs > 0) {
         const drag =
-          (this.profile.rollingResistance + this.profile.coastingDrag * speedAbs * speedAbs) *
+          (this.profile.rollingResistance +
+            this.profile.coastingDrag * Math.min(speedAbs, 42) * Math.min(speedAbs, 42)) *
           surfaceDragScale;
         const nextAbs = Math.max(0, speedAbs - drag * safeDt);
         this.forwardSpeedMps = nextAbs < 0.04 ? 0 : sign * nextAbs;
       }
     }
 
-    // Clamp excess speed when entering sand/offroad
+    // Smoothly pull excess speed back if entering sand/offroad or lowering speed cap
     if (this.forwardSpeedMps > effectiveMaxFwd) {
       this.forwardSpeedMps = THREE.MathUtils.damp(this.forwardSpeedMps, effectiveMaxFwd, 3.2, safeDt);
     }
 
-    // 2. Steering & Speed-Dependent Turn Radius Geometry
+    // 2. Steering & Speed-Dependent Turn Radius / High-Speed Damping
     const absSpeed = Math.abs(this.forwardSpeedMps);
-    const speedRatio = THREE.MathUtils.clamp(absSpeed / Math.max(1, this.profile.maxForwardSpeedMps), 0, 1);
-    const highSpeedSteerFactor = 1 - speedRatio * this.profile.highSpeedSteerDamping;
-    // Left input (-1) -> +angle around +Y turns left (+X from +Z forward)
+    const baseSpeedRatio = THREE.MathUtils.clamp(
+      absSpeed / Math.max(1, this.profile.maxForwardSpeedMps),
+      0,
+      1,
+    );
+    const ultraSpeedNorm =
+      absSpeed > 28 ? THREE.MathUtils.clamp((absSpeed - 28) / 84, 0, 1) : 0;
+    const highSpeedSteerFactor =
+      (1 - baseSpeedRatio * this.profile.highSpeedSteerDamping) * (1 - ultraSpeedNorm * 0.56);
+
     const geometricMaxSteer = Math.min(
       this.profile.maxSteerAngleRad,
       Math.atan(this.profile.wheelbaseMeters / Math.max(1.2, this.profile.minTurnRadiusMeters)),
     );
+    // Progressive steering curve (fine precision near center, full lock at edge)
+    const shapedSteer = Math.sign(rawSteer) * Math.pow(Math.abs(rawSteer), 1.15);
     const targetSteerAngle =
-      -rawSteer * geometricMaxSteer * highSpeedSteerFactor * dmgPerf.steerScale;
+      -shapedSteer * geometricMaxSteer * highSpeedSteerFactor * dmgPerf.steerScale;
 
     const steerRate =
       Math.abs(rawSteer) > 0.04
@@ -391,53 +560,62 @@ export class VehicleController {
         : this.profile.steeringReturnRate;
     this.steerAngleRad = THREE.MathUtils.damp(this.steerAngleRad, targetSteerAngle, steerRate, safeDt);
 
-    // Bicycle model angular velocity: positive forwardSpeed + positive steerAngle -> turns left (+heading)
-    // Negative forwardSpeed (reversing) + positive steerAngle -> naturally inverts heading change!
+    // Sub-step integration + collision at high speed (up to 400 km/h) to prevent tunneling
+    const substeps = absSpeed > 75 ? 4 : absSpeed > 32 ? 2 : 1;
+    const subDt = safeDt / substeps;
     let angularVelocity = 0;
-    if (absSpeed > 0.06) {
-      const curvature = Math.tan(this.steerAngleRad) / Math.max(0.8, this.profile.wheelbaseMeters);
-      angularVelocity = this.forwardSpeedMps * curvature;
-      // Handbrake sharpens yaw response slightly at moderate speed
-      if (handbrake && absSpeed > 3.5) {
-        angularVelocity *= 1.28;
+
+    for (let step = 0; step < substeps; step++) {
+      const stepSpeed = this.forwardSpeedMps;
+      const stepAbs = Math.abs(stepSpeed);
+      if (stepAbs > 0.06) {
+        const curvature = Math.tan(this.steerAngleRad) / Math.max(0.8, this.profile.wheelbaseMeters);
+        angularVelocity = stepSpeed * curvature;
+        if (handbrake && stepAbs > 3.5) {
+          angularVelocity *= 1.28;
+        }
+        // Cap extreme yaw rate at 200-400 km/h for controllable super-speed stability
+        const maxSafeYawRate = this.profile.category === 'bus' || this.profile.category === 'truck' ? 1.35 : 2.1;
+        angularVelocity = THREE.MathUtils.clamp(angularVelocity, -maxSafeYawRate, maxSafeYawRate);
+        this.heading = normalizeAngle(this.heading + angularVelocity * subDt);
+      } else {
+        angularVelocity = 0;
       }
-      this.heading = normalizeAngle(this.heading + angularVelocity * safeDt);
+
+      // 3. Lateral Slip / Drift & Tire Grip
+      const latGrip =
+        (handbrake ? this.profile.tireGrip * this.profile.handbrakeSlipFactor : this.profile.tireGrip) *
+        (isOffroad ? 0.72 : 1.0);
+      const centrifugalPush = angularVelocity * this.forwardSpeedMps * (absSpeed > 40 ? 0.08 : 0.16);
+      this.lateralSpeedMps += centrifugalPush * subDt;
+      this.lateralSpeedMps = THREE.MathUtils.damp(this.lateralSpeedMps, 0, latGrip, subDt);
+      if (Math.abs(this.lateralSpeedMps) < 0.02) {
+        this.lateralSpeedMps = 0;
+      }
+
+      // 4. World-space integration
+      const fwdX = Math.sin(this.heading);
+      const fwdZ = Math.cos(this.heading);
+      const leftX = Math.cos(this.heading);
+      const leftZ = -Math.sin(this.heading);
+
+      const vx = fwdX * this.forwardSpeedMps + leftX * this.lateralSpeedMps;
+      const vz = fwdZ * this.forwardSpeedMps + leftZ * this.lateralSpeedMps;
+
+      const nextX = this.x + vx * subDt;
+      const nextZ = this.z + vz * subDt;
+
+      // 5. Boundary & Collision Resolution
+      const collisionResult = this.resolveCollisions(nextX, nextZ, env);
+      this.x = collisionResult.x;
+      this.z = collisionResult.z;
     }
 
-    // 3. Lateral Slip / Drift & Tire Grip
-    const latGrip =
-      (handbrake ? this.profile.tireGrip * this.profile.handbrakeSlipFactor : this.profile.tireGrip) *
-      (isOffroad ? 0.72 : 1.0);
-    // Centrifugal lateral push during cornering
-    const centrifugalPush = angularVelocity * this.forwardSpeedMps * 0.16;
-    this.lateralSpeedMps += centrifugalPush * safeDt;
-    this.lateralSpeedMps = THREE.MathUtils.damp(this.lateralSpeedMps, 0, latGrip, safeDt);
-    if (Math.abs(this.lateralSpeedMps) < 0.02) {
-      this.lateralSpeedMps = 0;
-    }
     this.lastDrifting = Math.abs(this.lateralSpeedMps) > 1.4 || (handbrake && absSpeed > 4.2);
 
-    // 4. World-space integration
+    // 6. Ground Height & Slope Pitch Adaptation
     const fwdX = Math.sin(this.heading);
     const fwdZ = Math.cos(this.heading);
-    const leftX = Math.cos(this.heading);
-    const leftZ = -Math.sin(this.heading);
-
-    const vx = fwdX * this.forwardSpeedMps + leftX * this.lateralSpeedMps;
-    const vz = fwdZ * this.forwardSpeedMps + leftZ * this.lateralSpeedMps;
-
-    let nextX = this.x + vx * safeDt;
-    let nextZ = this.z + vz * safeDt;
-
-    // 5. Boundary & Collision Resolution
-    const collisionResult = this.resolveCollisions(nextX, nextZ, env);
-    nextX = collisionResult.x;
-    nextZ = collisionResult.z;
-
-    this.x = nextX;
-    this.z = nextZ;
-
-    // 6. Ground Height & Slope Pitch Adaptation
     const frontAxleOffset = this.profile.wheelbaseMeters * 0.48;
     const rearAxleOffset = -this.profile.wheelbaseMeters * 0.48;
     const frontGroundY = env.groundHeightFn(
@@ -463,7 +641,7 @@ export class VehicleController {
       safeDt,
     );
 
-    // 7. Wheel Spin, Suspension Squat/Dive, Body Roll & Two-Wheeler Lean
+    // 7. Wheel Spin, Suspension Squat/Dive, Heave, Body Roll & Two-Wheeler Lean
     const longitudinalAccel = (this.forwardSpeedMps - speedBefore) / safeDt;
     const targetPitch = THREE.MathUtils.clamp(
       -longitudinalAccel * this.profile.suspensionPitchFactor * 0.25,
@@ -472,9 +650,35 @@ export class VehicleController {
     );
     this.chassisPitchRad = THREE.MathUtils.damp(this.chassisPitchRad, targetPitch, 10, safeDt);
 
+    const surfaceRoughness =
+      this.surface === 'sand'
+        ? 1.85
+        : isOffroad
+          ? 1.55
+          : this.surface === 'sidewalk'
+            ? 1.15
+            : 0.45;
+    if (absSpeed > 0.4) {
+      this.suspensionPhase =
+        (this.suspensionPhase + safeDt * Math.min(28, 4.5 + absSpeed * 0.45)) % (Math.PI * 2);
+    }
+    const targetHeave =
+      absSpeed > 0.4
+        ? Math.sin(this.suspensionPhase) *
+          this.profile.suspensionHeaveFactor *
+          surfaceRoughness *
+          Math.min(1, absSpeed / 12)
+        : 0;
+    this.suspensionHeaveMeters = THREE.MathUtils.damp(
+      this.suspensionHeaveMeters,
+      targetHeave,
+      14,
+      safeDt,
+    );
+
     const lateralG = angularVelocity * this.forwardSpeedMps;
     if (this.profile.maxLeanAngleRad > 0.06) {
-      // Two-wheeler leans INTO the turn: turning left (angularVelocity > 0) -> negative Z roll tilts top toward +X
+      // Two-wheeler leans INTO the turn
       const desiredLean = THREE.MathUtils.clamp(
         -lateralG * 0.042,
         -this.profile.maxLeanAngleRad,
@@ -483,11 +687,11 @@ export class VehicleController {
       this.leanAngleRad = THREE.MathUtils.damp(this.leanAngleRad, desiredLean, 9.5, safeDt);
       this.chassisRollRad = this.leanAngleRad;
     } else {
-      // 4-wheeler / auto body roll OUTWARD slightly under lateral G
+      // 4-wheeler / 3-wheeler auto body roll OUTWARD under lateral G
       const desiredRoll = THREE.MathUtils.clamp(
         lateralG * this.profile.suspensionRollFactor * 0.14,
-        -0.08,
-        0.08,
+        -0.1,
+        0.1,
       );
       this.chassisRollRad = THREE.MathUtils.damp(this.chassisRollRad, desiredRoll, 9.5, safeDt);
       this.leanAngleRad = 0;
@@ -498,14 +702,29 @@ export class VehicleController {
         (this.forwardSpeedMps * safeDt) / Math.max(0.15, this.profile.wheelRadius)) %
       (Math.PI * 2);
 
+    const visualSteerRatio = THREE.MathUtils.clamp(
+      -this.steerAngleRad / Math.max(0.1, this.profile.maxSteerAngleRad),
+      -1,
+      1,
+    );
+    const targetWheelAngleRad =
+      visualSteerRatio * this.profile.maxSteerAngleRad * this.profile.steeringWheelRatio;
+    this.steeringWheelAngleRad = THREE.MathUtils.damp(
+      this.steeringWheelAngleRad,
+      targetWheelAngleRad,
+      Math.max(8, this.profile.steeringResponseRate * 1.4),
+      safeDt,
+    );
+    this.handlebarAngleRad = this.steerAngleRad;
+
     // 8. Gear & RPM computation
-    if (!hasDriver || (absSpeed < 0.12 && throttle < 0.05 && brakeReverse < 0.05)) {
+    if (!hasDriver || (absSpeed < 0.12 && throttle < 0.05 && effectiveBrakeSignal < 0.05)) {
       this.gear = 'PARKED';
     } else if (handbrake) {
       this.gear = 'HANDBRAKE';
     } else if (this.forwardSpeedMps < -0.1) {
       this.gear = 'REVERSE';
-    } else if (isBraking) {
+    } else if (isBraking || (brakeOnly > 0.05 && absSpeed <= 0.12)) {
       this.gear = 'BRAKE';
     } else {
       this.gear = 'DRIVE';
@@ -517,19 +736,24 @@ export class VehicleController {
   getState(): VehicleDriveState {
     const absSpeed = Math.abs(this.forwardSpeedMps);
     const totalSpeedMps = Math.hypot(this.forwardSpeedMps, this.lateralSpeedMps);
-    const speedNorm = THREE.MathUtils.clamp(
-      absSpeed / Math.max(1, this.profile.maxForwardSpeedMps),
-      0,
-      1,
-    );
-    // Simulated multi-gear sawtooth RPM feel so driving sounds responsive across gears 1..4
-    const sawGear = (speedNorm * 3.2) % 1;
+    const activeTopMps = Math.max(1, this.getConfiguredTopSpeedMps());
+    const speedNorm = THREE.MathUtils.clamp(absSpeed / activeTopMps, 0, 1);
+    const gearCount = this.speedMode === 'arcade' && activeTopMps > 45 ? 6 : 4;
+    const sawGear = (speedNorm * gearCount) % 1;
     const baseRpm = 0.18 + speedNorm * 0.45 + sawGear * 0.22 + this.lastThrottle * 0.2;
     const rpmNormalized = THREE.MathUtils.clamp(baseRpm, 0.15, 1.0);
+    const visualSteerNorm = THREE.MathUtils.clamp(
+      Math.abs(this.lastSteerInput) > 0.02
+        ? this.lastSteerInput
+        : -this.steerAngleRad / Math.max(0.1, this.profile.maxSteerAngleRad),
+      -1,
+      1,
+    );
 
     return {
       modelId: this.profile.modelId,
       profile: this.profile,
+      steeringMechanism: this.profile.steeringMechanism,
       x: this.x,
       y: this.y,
       z: this.z,
@@ -538,8 +762,11 @@ export class VehicleController {
       lateralSpeedMps: this.lateralSpeedMps,
       speedMps: totalSpeedMps,
       speedKmh: Math.round(absSpeed * 3.6),
+      maxSpeedKmh: Math.round(activeTopMps * 3.6),
       steerAngleRad: this.steerAngleRad,
-      steerNorm: THREE.MathUtils.clamp(-this.steerAngleRad / Math.max(0.1, this.profile.maxSteerAngleRad), -1, 1),
+      steerNorm: Number(visualSteerNorm.toFixed(3)),
+      steeringWheelAngleRad: this.steeringWheelAngleRad,
+      handlebarAngleRad: this.handlebarAngleRad,
       throttleNorm: this.lastThrottle,
       brakeNorm: this.lastBrake,
       handbrakeActive: this.lastHandbrake,
@@ -548,6 +775,7 @@ export class VehicleController {
       wheelSpinAngle: this.wheelSpinAngle,
       chassisPitchRad: this.chassisPitchRad,
       chassisRollRad: this.chassisRollRad,
+      suspensionHeaveMeters: this.suspensionHeaveMeters,
       leanAngleRad: this.leanAngleRad,
       groundSlopePitchRad: this.groundSlopePitchRad,
       surface: this.surface,
@@ -583,10 +811,14 @@ export class VehicleController {
     let impactZ = rz;
 
     for (let iter = 0; iter < 2; iter++) {
-      // 1. Static World Colliders (buildings, walls, trees, unclaimed parked vehicles)
+      // 1. Static World Colliders (spatial-hash indexed)
       const colliders = env.colliders;
-      for (let c = 0; c < colliders.length; c++) {
-        const box = colliders[c];
+      const nearbyBoxes =
+        colliders.length > 16
+          ? getOrBuildColliderGrid(colliders).queryRadius(rx, rz, broadRadius + 2, this.colliderQueryOut)
+          : colliders;
+      for (let c = 0; c < nearbyBoxes.length; c++) {
+        const box = nearbyBoxes[c];
         if (
           rx + broadRadius < box.minX ||
           rx - broadRadius > box.maxX ||

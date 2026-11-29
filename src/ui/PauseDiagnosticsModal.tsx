@@ -446,14 +446,18 @@ export function PauseDiagnosticsModal({
             <div className="space-y-4">
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                 <div className="rounded-lg border border-white/10 bg-slate-950/70 p-3">
-                  <div className="text-xs text-slate-400">FPS</div>
+                  <div className="text-xs text-slate-400">FPS / Min FPS</div>
                   <div className="font-mono-tabular mt-1 text-xl font-bold">
-                    {snapshot.metrics.fps}
+                    {snapshot.metrics.fps}{' '}
+                    <span className="text-sm font-medium text-slate-400">
+                      / {snapshot.metrics.minFps ?? snapshot.metrics.fps}
+                    </span>
                   </div>
                 </div>
                 <div className="rounded-lg border border-white/10 bg-slate-950/70 p-3">
-                  <div className="text-xs text-slate-400">CPU p50 / p95</div>
-                  <div className="font-mono-tabular mt-1 text-lg font-bold">
+                  <div className="text-xs text-slate-400">CPU Avg / p50 / p95</div>
+                  <div className="font-mono-tabular mt-1 text-sm font-bold sm:text-base">
+                    {snapshot.metrics.avgFrameMs ?? snapshot.metrics.cpuFrameMsP50} /{' '}
                     {snapshot.metrics.cpuFrameMsP50} / {snapshot.metrics.cpuFrameMsP95} ms
                   </div>
                 </div>
@@ -470,15 +474,16 @@ export function PauseDiagnosticsModal({
                   </div>
                 </div>
                 <div className="rounded-lg border border-white/10 bg-slate-950/70 p-3">
-                  <div className="text-xs text-slate-400">Chunks / Regions</div>
+                  <div className="text-xs text-slate-400">Chunks / NPCs / Traffic</div>
                   <div className="font-mono-tabular mt-1 text-base font-semibold text-teal-400">
-                    {snapshot.activeChunks} / {snapshot.totalRegions}
+                    {snapshot.activeChunks}ch · {snapshot.metrics.activeNpcs ?? snapshot.ambientStats?.activePedestrians ?? 0}n · {snapshot.metrics.activeVehicles ?? snapshot.ambientStats?.activeVehicles ?? 0}v
                   </div>
                 </div>
                 <div className="rounded-lg border border-white/10 bg-slate-950/70 p-3">
-                  <div className="text-xs text-slate-400">Audio Engine</div>
-                  <div className="font-mono-tabular mt-1 text-sm font-semibold text-amber-300">
-                    {snapshot.audio.unlocked ? 'ACTIVE' : 'GESTURE WAIT'} · {snapshot.audio.cachedBuffers}buf
+                  <div className="text-xs text-slate-400">Res / Profile / Audio</div>
+                  <div className="font-mono-tabular mt-1 text-xs font-semibold text-amber-300">
+                    {(snapshot.metrics.resolutionScale ?? 1).toFixed(2)}x · {snapshot.metrics.deviceProfile ?? 'desktop_standard'} ·{' '}
+                    {snapshot.audio.unlocked ? 'AUDIO OK' : 'WAIT'}
                   </div>
                 </div>
               </div>

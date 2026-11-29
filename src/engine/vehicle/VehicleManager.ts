@@ -5,6 +5,9 @@ import type {
   ActiveVehicleHudState,
   SavedVehicleRecord,
   SavedVehiclesState,
+  VehicleSpeedMode,
+  VehicleSteeringMechanism,
+  VehicleUpgradeId,
 } from '../types.ts';
 import { getCoastlineXAtZ } from '../world/GeoProjection.ts';
 import { KOZHIKODE_WORLD_BOUNDS } from '../world/KozhikodeGeography.ts';
@@ -53,6 +56,10 @@ export interface WorldVehicleEntity {
   wheels: THREE.Object3D[];
   frontWheels: THREE.Object3D[];
   bodyGroup: THREE.Object3D | null;
+  chassisGroup: THREE.Object3D | null;
+  steeringWheelGroup: THREE.Object3D | null;
+  handlebarGroup: THREE.Object3D | null;
+  steeringMechanism: VehicleSteeringMechanism;
   npcDriverGroup: THREE.Object3D | null;
   deliveryBoxGroup: THREE.Object3D | null;
 }
@@ -116,6 +123,10 @@ function extractVisualParts(lod: THREE.Object3D): {
   wheels: THREE.Object3D[];
   frontWheels: THREE.Object3D[];
   bodyGroup: THREE.Object3D | null;
+  chassisGroup: THREE.Object3D | null;
+  steeringWheelGroup: THREE.Object3D | null;
+  handlebarGroup: THREE.Object3D | null;
+  steeringMechanism: VehicleSteeringMechanism;
   npcDriverGroup: THREE.Object3D | null;
   deliveryBoxGroup: THREE.Object3D | null;
 } {
@@ -126,9 +137,24 @@ function extractVisualParts(lod: THREE.Object3D): {
     ? (lod.userData.frontWheels as THREE.Object3D[])
     : wheels.slice(0, Math.min(2, wheels.length));
   const bodyGroup = (lod.userData?.bodyGroup as THREE.Object3D | undefined) ?? null;
+  const chassisGroup = (lod.userData?.chassisGroup as THREE.Object3D | undefined) ?? bodyGroup;
+  const steeringWheelGroup = (lod.userData?.steeringWheelGroup as THREE.Object3D | undefined) ?? null;
+  const handlebarGroup = (lod.userData?.handlebarGroup as THREE.Object3D | undefined) ?? null;
+  const steeringMechanism =
+    (lod.userData?.steeringMechanism as VehicleSteeringMechanism | undefined) ?? 'steering_wheel';
   const npcDriverGroup = (lod.userData?.npcDriverGroup as THREE.Object3D | undefined) ?? null;
   const deliveryBoxGroup = (lod.userData?.deliveryBoxGroup as THREE.Object3D | undefined) ?? null;
-  return { wheels, frontWheels, bodyGroup, npcDriverGroup, deliveryBoxGroup };
+  return {
+    wheels,
+    frontWheels,
+    bodyGroup,
+    chassisGroup,
+    steeringWheelGroup,
+    handlebarGroup,
+    steeringMechanism,
+    npcDriverGroup,
+    deliveryBoxGroup,
+  };
 }
 
 function isSpotClearForPlayer(
@@ -215,6 +241,39 @@ export class VehicleManager {
   private readonly dynamicObstaclesScratch: DynamicVehicleObstacle[] = [];
   private readonly trafficBlocksScratch: Array<{ x: number; z: number; width: number; length: number }> = [];
   private readonly controllerOtherVehiclesScratch: DynamicVehicleColliderRef[] = [];
+  private upgradeResolver: ((modelId: VehicleModelId) => ReadonlyArray<VehicleUpgradeId>) | null = null;
+  private speedConfig: { speedMode: VehicleSpeedMode; maxSpeedKmh: number } = {
+    speedMode: 'realistic',
+    maxSpeedKmh: 400,
+  };
+
+  setSpeedConfig(patch: { speedMode?: VehicleSpeedMode; maxSpeedKmh?: number }): void {
+    const nextMode = patch.speedMode ?? this.speedConfig.speedMode;
+    const rawCap = patch.maxSpeedKmh ?? this.speedConfig.maxSpeedKmh;
+    const nextCap = Math.max(40, Math.min(400, Math.round(rawCap)));
+    this.speedConfig = { speedMode: nextMode, maxSpeedKmh: nextCap };
+    for (let i = 0; i < this.vehicles.length; i++) {
+      this.vehicles[i].controller.setSpeedConfig(this.speedConfig);
+    }
+  }
+
+  getSpeedConfig(): { speedMode: VehicleSpeedMode; maxSpeedKmh: number } {
+    return { ...this.speedConfig };
+  }
+
+  setUpgradeResolver(
+    resolver: ((modelId: VehicleModelId) => ReadonlyArray<VehicleUpgradeId>) | null,
+  ): void {
+    this.upgradeResolver = resolver;
+  }
+
+  applyUpgradesToModel(modelId: VehicleModelId, upgrades: ReadonlyArray<VehicleUpgradeId>): void {
+    for (let i = 0; i < this.vehicles.length; i++) {
+      if (this.vehicles[i].modelId === modelId) {
+        this.vehicles[i].controller.applyUpgrades(upgrades);
+      }
+    }
+  }
 
   getWorldVehicles(): ReadonlyArray<WorldVehicleEntity> {
     return this.vehicles;
@@ -752,11 +811,16 @@ export class VehicleManager {
       modelId: st.modelId,
       displayName: st.profile.displayName,
       category: st.profile.category,
+      steeringMechanism: st.steeringMechanism,
       speedKmh: st.speedKmh,
+      maxSpeedKmh: st.maxSpeedKmh,
       speedMps: Number(st.speedMps.toFixed(2)),
       signedSpeedMps: Number(st.forwardSpeedMps.toFixed(2)),
       gear: st.gear,
+      rpmNormalized: Number(st.rpmNormalized.toFixed(3)),
       steerNorm: Number(st.steerNorm.toFixed(2)),
+      steeringWheelAngleRad: Number(st.steeringWheelAngleRad.toFixed(3)),
+      handlebarAngleRad: Number(st.handlebarAngleRad.toFixed(3)),
       throttleNorm: Number(st.throttleNorm.toFixed(2)),
       brakeNorm: Number(st.brakeNorm.toFixed(2)),
       handbrakeActive: st.handbrakeActive,
@@ -912,7 +976,24 @@ export class VehicleManager {
     damageHealth: number,
   ): WorldVehicleEntity {
     const controller = new VehicleController(modelId, transform, damageHealth);
-    const { wheels, frontWheels, bodyGroup, npcDriverGroup, deliveryBoxGroup } = extractVisualParts(lod);
+    controller.setSpeedConfig(this.speedConfig);
+    if (this.upgradeResolver) {
+      const upgrades = this.upgradeResolver(modelId);
+      if (upgrades.length > 0) {
+        controller.applyUpgrades(upgrades);
+      }
+    }
+    const {
+      wheels,
+      frontWheels,
+      bodyGroup,
+      chassisGroup,
+      steeringWheelGroup,
+      handlebarGroup,
+      steeringMechanism,
+      npcDriverGroup,
+      deliveryBoxGroup,
+    } = extractVisualParts(lod);
     lod.position.set(transform.x, transform.y, transform.z);
     lod.rotation.y = transform.heading;
     lod.visible = true;
@@ -929,6 +1010,10 @@ export class VehicleManager {
       wheels,
       frontWheels,
       bodyGroup,
+      chassisGroup,
+      steeringWheelGroup,
+      handlebarGroup,
+      steeringMechanism,
       npcDriverGroup,
       deliveryBoxGroup,
     };
@@ -941,14 +1026,36 @@ export class VehicleManager {
     entity.lod.position.set(c.x, c.y, c.z);
     entity.lod.rotation.y = c.heading;
 
-    if (entity.bodyGroup) {
+    const isTwoWheelerLean = c.profile.maxLeanAngleRad > 0.06;
+    if (entity.chassisGroup) {
+      entity.chassisGroup.position.y = c.suspensionHeaveMeters;
+      entity.chassisGroup.rotation.x = c.groundSlopePitchRad + c.chassisPitchRad;
+      if (isTwoWheelerLean) {
+        entity.chassisGroup.rotation.z = 0;
+        if (entity.bodyGroup) {
+          entity.bodyGroup.rotation.z = c.leanAngleRad;
+        }
+      } else {
+        entity.chassisGroup.rotation.z = c.chassisRollRad;
+      }
+    } else if (entity.bodyGroup) {
+      entity.bodyGroup.position.y = c.suspensionHeaveMeters;
       entity.bodyGroup.rotation.x = c.groundSlopePitchRad + c.chassisPitchRad;
-      entity.bodyGroup.rotation.z = c.chassisRollRad;
+      entity.bodyGroup.rotation.z = isTwoWheelerLean ? c.leanAngleRad : c.chassisRollRad;
     }
 
-    for (let i = 0; i < entity.frontWheels.length; i++) {
-      entity.frontWheels[i].rotation.y = c.steerAngleRad;
+    if (entity.handlebarGroup) {
+      entity.handlebarGroup.rotation.y = c.handlebarAngleRad;
+    } else {
+      for (let i = 0; i < entity.frontWheels.length; i++) {
+        entity.frontWheels[i].rotation.y = c.steerAngleRad;
+      }
     }
+
+    if (entity.steeringWheelGroup) {
+      entity.steeringWheelGroup.rotation.z = c.steeringWheelAngleRad;
+    }
+
     for (let i = 0; i < entity.wheels.length; i++) {
       entity.wheels[i].rotation.x = c.wheelSpinAngle;
     }

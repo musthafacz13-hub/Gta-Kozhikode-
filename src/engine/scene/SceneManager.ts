@@ -275,6 +275,10 @@ export class SceneManager {
     this.arjunAnimator.triggerContextualAction(action, durationSec);
   }
 
+  setArjunSustainedSeated(seated: boolean): void {
+    this.arjunAnimator.setSustainedSeated(seated);
+  }
+
   syncPlayerVisual(state: PlayerMoveResult, dt: number, camera?: THREE.Camera): void {
     this.arjunRig.lod.visible = true;
     this.arjunRig.lod.position.set(state.x, state.visualY, state.z);
@@ -359,6 +363,14 @@ export class SceneManager {
     playerPos?: { x: number; z: number },
     callbacks?: SceneUpdateCallbacks,
   ): boolean {
+    if (this.debugGrid && this.debugGrid.visible) {
+      this.debugGrid.position.set(
+        Math.round(focusX / 40) * 40,
+        getGroundHeightAt(focusX, focusZ) + 0.06,
+        Math.round(focusZ / 40) * 40,
+      );
+    }
+
     this.atmosphere.update(dt, this.scene, focusX, focusZ, this.activePreset);
     const atm = this.atmosphere.getState();
     this.materials.update(dt, atm.nightGlowFactor, this.activePreset.waterDetailHigh);

@@ -76,7 +76,7 @@ interface SharedFoodMats {
   sambarAmber: THREE.MeshStandardMaterial;
   porottaGolden: THREE.MeshStandardMaterial;
   appamWhite: THREE.MeshStandardMaterial;
-  glassClear: THREE.MeshPhysicalMaterial;
+  glassClear: THREE.MeshStandardMaterial;
   chaiAmber: THREE.MeshStandardMaterial;
   chaiFrothMat: THREE.MeshStandardMaterial;
   sulaimaniTea: THREE.MeshStandardMaterial;
@@ -86,7 +86,7 @@ interface SharedFoodMats {
   pazhamFry: THREE.MeshStandardMaterial;
   vadaCrust: THREE.MeshStandardMaterial;
   samosaPastry: THREE.MeshStandardMaterial;
-  blackHalwa: THREE.MeshPhysicalMaterial;
+  blackHalwa: THREE.MeshStandardMaterial;
   cakeFrosting: THREE.MeshStandardMaterial;
   musselShellMat: THREE.MeshStandardMaterial;
   musselMasalaMat: THREE.MeshStandardMaterial;
@@ -178,13 +178,12 @@ function getSharedFoodAssets(): { geos: SharedFoodGeos; mats: SharedFoodMats } {
       sambarAmber: new THREE.MeshStandardMaterial({ color: 0xc2410c, roughness: 0.44 }),
       porottaGolden: new THREE.MeshStandardMaterial({ color: 0xe6b878, roughness: 0.68 }),
       appamWhite: new THREE.MeshStandardMaterial({ color: 0xf8f4ec, roughness: 0.74, side: THREE.DoubleSide }),
-      glassClear: new THREE.MeshPhysicalMaterial({
+      glassClear: new THREE.MeshStandardMaterial({
         color: 0xe0f2fe,
-        roughness: 0.08,
-        metalness: 0.06,
+        roughness: 0.1,
+        metalness: 0.14,
         transparent: true,
         opacity: 0.46,
-        clearcoat: 1,
       }),
       chaiAmber: new THREE.MeshStandardMaterial({ color: 0xc2783e, roughness: 0.36 }),
       chaiFrothMat: new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.88 }),
@@ -195,7 +194,7 @@ function getSharedFoodAssets(): { geos: SharedFoodGeos; mats: SharedFoodMats } {
       pazhamFry: new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.62 }),
       vadaCrust: new THREE.MeshStandardMaterial({ color: 0x9a4b15, roughness: 0.78 }),
       samosaPastry: new THREE.MeshStandardMaterial({ color: 0xca8a34, roughness: 0.66 }),
-      blackHalwa: new THREE.MeshPhysicalMaterial({ color: 0x1c130f, roughness: 0.22, clearcoat: 0.85 }),
+      blackHalwa: new THREE.MeshStandardMaterial({ color: 0x1c130f, roughness: 0.2, metalness: 0.12 }),
       cakeFrosting: new THREE.MeshStandardMaterial({ color: 0xfda4af, roughness: 0.54 }),
       musselShellMat: new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.48 }),
       musselMasalaMat: new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.64 }),

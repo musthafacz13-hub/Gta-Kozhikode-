@@ -13,6 +13,7 @@ import type {
   PlayerProgressionState,
   SaveSlotMeta,
   TimeOfDayPreset,
+  VehicleSpeedMode,
 } from '../types.ts';
 
 export const PERSISTENCE_SCHEMA_VERSION = 1;
@@ -60,6 +61,8 @@ export function createDefaultSettings(): GameSettings {
     desktopPointerLock: true,
     hudOpacity: 0.85,
     hudScale: 1.0,
+    vehicleSpeedMode: 'realistic',
+    vehicleMaxSpeedKmh: 400,
     updatedAt: Date.now(),
   };
 }
@@ -74,6 +77,7 @@ export function sanitizeSettings(raw: Partial<GameSettings> | null | undefined):
   const validTimes: TimeOfDayPreset[] = ['dawn', 'noon', 'golden', 'night', 'cycle'];
   const validPresets: ThirdPersonCameraPreset[] = ['close', 'standard', 'wide'];
   const validLayouts: ControlLayoutMode[] = ['standard', 'compact', 'left_handed'];
+  const validSpeedModes: VehicleSpeedMode[] = ['realistic', 'arcade'];
 
   const touchSens = clampNum(raw.touchSensitivity, defaults.touchSensitivity, 0.25, 3.0);
   const camSens = clampNum(raw.cameraSensitivity, touchSens, 0.25, 3.0);
@@ -126,6 +130,12 @@ export function sanitizeSettings(raw: Partial<GameSettings> | null | undefined):
         : defaults.desktopPointerLock,
     hudOpacity: clampNum(raw.hudOpacity, defaults.hudOpacity, 0.35, 1.0),
     hudScale: clampNum(raw.hudScale, defaults.hudScale, 0.75, 1.35),
+    vehicleSpeedMode: validSpeedModes.includes(raw.vehicleSpeedMode as VehicleSpeedMode)
+      ? (raw.vehicleSpeedMode as VehicleSpeedMode)
+      : defaults.vehicleSpeedMode,
+    vehicleMaxSpeedKmh: Math.round(
+      clampNum(raw.vehicleMaxSpeedKmh, defaults.vehicleMaxSpeedKmh, 40, 400),
+    ),
     updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : Date.now(),
   };
 }

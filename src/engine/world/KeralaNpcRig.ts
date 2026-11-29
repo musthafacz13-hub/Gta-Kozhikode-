@@ -61,7 +61,7 @@ const BAG_MAT = getMat(0xd97706, 0.82);
 export function createKeralaNpcRig(
   variant: KeralaPedestrianVariant,
   seed = 0,
-  lodDistance = 56,
+  lodDistance = 28,
 ): ArticulatedKeralaNpcRig {
   const lod = new THREE.LOD();
   const lod0 = new THREE.Group();
@@ -105,7 +105,6 @@ export function createKeralaNpcRig(
     const thigh = new THREE.Mesh(unitCylGeo, bottomMat);
     thigh.scale.set(0.15, 0.4, 0.15);
     thigh.position.y = -0.2;
-    thigh.castShadow = true;
     hip.add(thigh);
 
     const knee = new THREE.Group();
@@ -115,7 +114,6 @@ export function createKeralaNpcRig(
     const shin = new THREE.Mesh(unitCylGeo, bottomMat);
     shin.scale.set(0.13, 0.38, 0.13);
     shin.position.y = -0.19;
-    shin.castShadow = true;
     const foot = new THREE.Mesh(unitBoxGeo, SANDAL_MAT);
     foot.scale.set(0.11, 0.06, 0.22);
     foot.position.set(0, -0.4, 0.04);
@@ -133,7 +131,6 @@ export function createKeralaNpcRig(
     const wrap = new THREE.Mesh(unitCylGeo, bottomMat);
     wrap.scale.set(0.36, 0.42, 0.28);
     wrap.position.set(0, 0.65, 0);
-    wrap.castShadow = true;
     bodyRoot.add(wrap);
 
     if (wearsMundu || isWoman) {
@@ -168,7 +165,6 @@ export function createKeralaNpcRig(
     const pack = new THREE.Mesh(unitBoxGeo, getMat(0x0f172a, 0.82));
     pack.scale.set(0.28, 0.36, 0.14);
     pack.position.set(0, 0.3, -0.17);
-    pack.castShadow = true;
     torsoGroup.add(pack);
   } else if (isWorker) {
     // Cotton thorthu towel slung over left shoulder
@@ -186,7 +182,6 @@ export function createKeralaNpcRig(
     const upperArm = new THREE.Mesh(unitCylGeo, topMat);
     upperArm.scale.set(0.11, 0.26, 0.11);
     upperArm.position.y = -0.13;
-    upperArm.castShadow = true;
     shoulder.add(upperArm);
 
     const elbow = new THREE.Group();

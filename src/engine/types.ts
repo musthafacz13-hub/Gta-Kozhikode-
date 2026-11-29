@@ -22,6 +22,10 @@ export type TimeOfDayPreset = 'dawn' | 'noon' | 'golden' | 'night' | 'cycle';
 
 export type ControlLayoutMode = 'standard' | 'compact' | 'left_handed';
 
+export type VehicleSpeedMode = 'realistic' | 'arcade';
+
+export type VehicleSteeringMechanism = 'handlebar' | 'steering_wheel' | 'tiller';
+
 export interface ControlLayoutOffsets {
   joystickX: number;
   joystickY: number;
@@ -55,6 +59,8 @@ export interface GameSettings {
   desktopPointerLock: boolean;
   hudOpacity: number;
   hudScale: number;
+  vehicleSpeedMode: VehicleSpeedMode;
+  vehicleMaxSpeedKmh: number;
   updatedAt: number;
 }
 
@@ -94,11 +100,16 @@ export interface ActiveVehicleHudState {
   modelId: VehicleModelId;
   displayName: string;
   category: VehicleFleetCategory;
+  steeringMechanism?: VehicleSteeringMechanism;
   speedKmh: number;
+  maxSpeedKmh?: number;
   speedMps: number;
   signedSpeedMps: number;
+  rpmNormalized?: number;
   gear: VehicleGearState;
   steerNorm: number;
+  steeringWheelAngleRad?: number;
+  handlebarAngleRad?: number;
   throttleNorm: number;
   brakeNorm: number;
   handbrakeActive: boolean;
@@ -244,6 +255,133 @@ export type LifestyleUpgradeId =
   | 'coastal_tourer_upgrade'
   | 'tharavadu_comfort';
 
+export type VehicleUpgradeId = 'engine_tune' | 'coastal_grip_tires' | 'comfort_suspension';
+
+export type VehicleUpgradeMap = Partial<Record<VehicleModelId, VehicleUpgradeId[]>>;
+
+export type LifestyleActivityId =
+  | 'walk_kozhikode_beach'
+  | 'sit_on_bench'
+  | 'watch_beach_sunset'
+  | 'visit_chai_peedika'
+  | 'dine_at_restaurant'
+  | 'explore_bakery'
+  | 'visit_street_vendor'
+  | 'complete_local_favor'
+  | 'upgrade_vehicle';
+
+export interface WalletTransactionRecord {
+  id: string;
+  kind: 'earn' | 'spend';
+  category: 'delivery' | 'food' | 'tea' | 'vendor' | 'vehicle' | 'upgrade' | 'favor';
+  label: string;
+  amountInr: number;
+  balanceAfterInr: number;
+  timestamp: number;
+}
+
+export type ShopSourceKind = 'tea_shop' | 'restaurant' | 'bakery' | 'street_vendor';
+
+export interface ShopMenuItem {
+  id: string;
+  name: string;
+  malayalamName: string;
+  priceInr: number;
+  category: 'tea' | 'snack' | 'meal' | 'sweet' | 'drink';
+  satisfactionNote: string;
+}
+
+export interface ActiveShopMenuState {
+  sourceId: string;
+  sourceKind: ShopSourceKind;
+  name: string;
+  malayalamName: string;
+  areaLabel: string;
+  restaurantId?: string;
+  items: ShopMenuItem[];
+}
+
+export interface LocalFavorSpec {
+  id: string;
+  npcId: string;
+  npcName: string;
+  npcRole: string;
+  areaLabel: string;
+  promptLine: string;
+  completionLine: string;
+  requiredItemLabel: string;
+  rewardInr: number;
+  reputationBonus: number;
+  targetX: number;
+  targetZ: number;
+  targetPlaceName: string;
+  completionX: number;
+  completionZ: number;
+  completionPlaceName: string;
+}
+
+export interface ActiveFavorState {
+  favorId: string;
+  npcName: string;
+  npcRole: string;
+  description: string;
+  targetPlaceName: string;
+  completionPlaceName: string;
+  targetX: number;
+  targetZ: number;
+  completionX: number;
+  completionZ: number;
+  rewardInr: number;
+  stage: 'collect_or_visit' | 'return_to_npc';
+  startedAt: number;
+}
+
+export interface ActiveDialogueCardState {
+  id: string;
+  speakerName: string;
+  speakerRole: string;
+  districtName: string;
+  message: string;
+  favorOffer?: LocalFavorSpec | null;
+  canCompleteActiveFavor?: boolean;
+}
+
+export interface InteractiveBenchSpec {
+  id: string;
+  name: string;
+  areaLabel: string;
+  x: number;
+  z: number;
+  seatX: number;
+  seatZ: number;
+  seatHeading: number;
+  isBeachSunset: boolean;
+}
+
+export interface StreetVendorSpec {
+  id: string;
+  name: string;
+  malayalamName: string;
+  areaLabel: string;
+  specialty: string;
+  x: number;
+  z: number;
+  rotY: number;
+  canopyColor: number;
+  items: ShopMenuItem[];
+}
+
+export interface KozhikodeLandmarkSpec {
+  id: string;
+  name: string;
+  malayalamName: string;
+  districtLabel: string;
+  description: string;
+  worldX: number;
+  worldZ: number;
+  discoveryRadiusMeters: number;
+}
+
 export type ReputationTier =
   | 'Newcomer'
   | 'Neighbourhood Rider'
@@ -255,15 +393,23 @@ export interface PlayerProgressionState {
   schemaVersion: number;
   walletBalanceInr: number;
   totalEarnedInr: number;
+  totalSpentInr: number;
   completedDeliveries: number;
   reputationScore: number;
   reputationTier: ReputationTier;
   bagEquipped: boolean;
   discoveredRestaurants: string[];
   discoveredDistricts: string[];
+  discoveredLandmarks: string[];
+  completedActivities: LifestyleActivityId[];
   ownedVehicleModels: VehicleModelId[];
+  vehicleUpgrades: VehicleUpgradeMap;
   unlockedUpgrades: LifestyleUpgradeId[];
+  completedFavors: string[];
+  activeFavor: ActiveFavorState | null;
   deliveryHistory: CompletedDeliveryRecord[];
+  transactions: WalletTransactionRecord[];
+  foodConsumedCount: number;
   updatedAt: number;
 }
 
@@ -293,8 +439,16 @@ export interface RenderCapabilitiesReport {
   appliedPixelRatio: number;
 }
 
+export type PerformanceDeviceProfile =
+  | 'software_webgl'
+  | 'mobile_touch'
+  | 'desktop_high_refresh'
+  | 'desktop_standard';
+
 export interface PerformanceMetrics {
   fps: number;
+  minFps?: number;
+  avgFrameMs?: number;
   cpuFrameMsP50: number;
   cpuFrameMsP95: number;
   lastStepMs: number;
@@ -304,6 +458,10 @@ export interface PerformanceMetrics {
   textures: number;
   jsHeapMb: number | null;
   activeFixedSteps: number;
+  activeNpcs?: number;
+  activeVehicles?: number;
+  resolutionScale?: number;
+  deviceProfile?: PerformanceDeviceProfile;
 }
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
@@ -395,8 +553,26 @@ export interface EngineHudSnapshot {
   gazetteerCount: number;
   nearHome: boolean;
   homeDistanceMeters: number;
+  isSeated?: boolean;
+  seatedBenchName?: string | null;
+  watchingSunset?: boolean;
+  nearbyBench?: {
+    id: string;
+    name: string;
+    isBeachSunset: boolean;
+    distanceMeters: number;
+  } | null;
+  nearbyVendor?: {
+    id: string;
+    name: string;
+    malayalamName: string;
+    specialty: string;
+    distanceMeters: number;
+  } | null;
   nearbyBuilding?: NearbyBuildingSummary | null;
   nearbyInteraction?: ContextualInteractionTarget | null;
+  activeShopMenu?: ActiveShopMenuState | null;
+  activeDialogue?: ActiveDialogueCardState | null;
   vehicle?: ActiveVehicleHudState | null;
   delivery?: DeliveryHudSnapshot;
   progression?: PlayerProgressionState;

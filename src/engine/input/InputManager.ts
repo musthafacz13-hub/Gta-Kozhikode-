@@ -14,6 +14,8 @@ export interface InputVehicleFrameState {
   steer: number;
   handbrake: boolean;
   hornJustPressed: boolean;
+  brake?: number;
+  reverse?: number;
 }
 
 export interface InputFrameState {
@@ -74,6 +76,8 @@ export class InputManager {
   private virtualVehicleSteer = 0;
   private virtualVehicleThrottle = 0;
   private virtualVehicleBrakeReverse = 0;
+  private virtualVehicleBrake = 0;
+  private virtualVehicleReverse = 0;
   private virtualVehicleHandbrake = false;
 
   private cameraTouchSensitivity = 1.0;
@@ -386,6 +390,8 @@ export class InputManager {
     steer?: number;
     throttle?: number;
     brakeReverse?: number;
+    brake?: number;
+    reverse?: number;
     handbrake?: boolean;
   }): void {
     if (patch.steer !== undefined) {
@@ -402,6 +408,16 @@ export class InputManager {
         ? Math.max(0, Math.min(1, patch.brakeReverse))
         : 0;
     }
+    if (patch.brake !== undefined) {
+      this.virtualVehicleBrake = Number.isFinite(patch.brake)
+        ? Math.max(0, Math.min(1, patch.brake))
+        : 0;
+    }
+    if (patch.reverse !== undefined) {
+      this.virtualVehicleReverse = Number.isFinite(patch.reverse)
+        ? Math.max(0, Math.min(1, patch.reverse))
+        : 0;
+    }
     if (patch.handbrake !== undefined) {
       this.virtualVehicleHandbrake = Boolean(patch.handbrake);
     }
@@ -411,6 +427,8 @@ export class InputManager {
     this.virtualVehicleSteer = 0;
     this.virtualVehicleThrottle = 0;
     this.virtualVehicleBrakeReverse = 0;
+    this.virtualVehicleBrake = 0;
+    this.virtualVehicleReverse = 0;
     this.virtualVehicleHandbrake = false;
   }
 
@@ -477,6 +495,8 @@ export class InputManager {
     const vehicleSteer = keyX !== 0 ? keyX : this.virtualVehicleSteer;
     const vehicleThrottle = Math.max(keyThrottle, this.virtualVehicleThrottle);
     const vehicleBrakeReverse = Math.max(keyBrakeReverse, this.virtualVehicleBrakeReverse);
+    const vehicleBrake = this.virtualVehicleBrake;
+    const vehicleReverse = this.virtualVehicleReverse;
     const vehicleHandbrake = Boolean(this.heldActions.jump || this.virtualVehicleHandbrake);
 
     const state: InputFrameState = {
@@ -490,6 +510,8 @@ export class InputManager {
       vehicle: {
         throttle: vehicleThrottle,
         brakeReverse: vehicleBrakeReverse,
+        brake: vehicleBrake,
+        reverse: vehicleReverse,
         steer: vehicleSteer,
         handbrake: vehicleHandbrake,
         hornJustPressed: this.pendingJustPressed.horn,

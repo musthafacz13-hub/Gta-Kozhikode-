@@ -10,6 +10,15 @@ import {
   DeliveryOrderSystem,
 } from './delivery/DeliveryOrderSystem.ts';
 import {
+  DEFAULT_CHAI_PEEDIKA_ITEMS,
+  findNearestInteractiveBench,
+  findNearestStreetVendor,
+  KOZHIKODE_LANDMARKS,
+  LOCAL_FAVORS_CATALOG,
+  pickFavorOfferForDistrict,
+  STREET_VENDORS_CATALOG,
+} from './delivery/LifestyleCatalog.ts';
+import {
   createDefaultProgressionState,
   LifestyleProgression,
   PURCHASABLE_VEHICLES_CATALOG,
@@ -32,14 +41,20 @@ import { RenderEngine } from './rendering/RenderEngine.ts';
 import { SceneManager } from './scene/SceneManager.ts';
 import type {
   ActiveDestinationState,
+  ActiveDialogueCardState,
+  ActiveShopMenuState,
   CameraRigMode,
   EngineHudSnapshot,
   GameModeState,
   GameSettings,
+  InteractiveBenchSpec,
   LifestyleUpgradeId,
   LogEntry,
   NearbyBuildingSummary,
   SaveSlotMeta,
+  ShopMenuItem,
+  ShopSourceKind,
+  VehicleUpgradeId,
 } from './types.ts';
 import {
   getBiomeAtWorld,
@@ -91,6 +106,11 @@ export class GameEngine {
   private discoverCheckAccumSec = 0;
   private lastMarkerSyncKey = '';
   private lastBagSyncKey = '';
+  private seatedBench: InteractiveBenchSpec | null = null;
+  private watchingSunset = false;
+  private preSeatPos: { x: number; y: number; z: number; heading: number } | null = null;
+  private activeShopMenu: ActiveShopMenuState | null = null;
+  private activeDialogue: ActiveDialogueCardState | null = null;
 
   private lastHudEmitMs = 0;
   private readonly hudListeners = new Set<(snapshot: EngineHudSnapshot) => void>();
@@ -141,6 +161,13 @@ export class GameEngine {
         this.settings.graphicsTier,
         this.settings.timeOfDayPreset,
       );
+      this.sceneManager.vehicleManager.setUpgradeResolver((modelId) =>
+        this.progression.getVehicleUpgrades(modelId),
+      );
+      this.sceneManager.vehicleManager.setSpeedConfig({
+        speedMode: this.settings.vehicleSpeedMode,
+        maxSpeedKmh: this.settings.vehicleMaxSpeedKmh,
+      });
       this.sceneManager.applyGraphicsTier(
         this.settings.graphicsTier,
         this.renderEngine.capabilities.isSoftwareGl,
@@ -188,18 +215,22 @@ export class GameEngine {
       this.input.attach(canvasHost);
 
       let frameSteps = 0;
+      let frameFixedCpuMs = 0;
       this.gameLoop = new GameLoop(
         {
           onFixedStep: (fixedDt) => {
+            const stepStart = performance.now();
             this.handleFixedStep(fixedDt);
+            frameFixedCpuMs += performance.now() - stepStart;
             frameSteps++;
           },
           onRender: (_alpha, frameDt) => {
             const startMs = performance.now();
             this.handleRender(frameDt);
-            const cpuMs = performance.now() - startMs;
+            const cpuMs = frameFixedCpuMs + (performance.now() - startMs);
             this.perf.recordFrame(cpuMs, frameSteps, frameDt);
             frameSteps = 0;
+            frameFixedCpuMs = 0;
             this.emitHudThrottled();
           },
           scheduleSoftwareFrame: this.renderEngine.scheduleAfterDraw,
@@ -326,12 +357,36 @@ export class GameEngine {
           }
         : null;
 
-    const nearbyNpc = !isDriving
+    const nearbyNpc = !isDriving && !this.seatedBench
       ? (this.sceneManager?.getNearbyPedestrianForTalk(liveX, liveZ, 2.6) ?? null)
       : null;
-    const nearbyVehicle = !isDriving
+    const nearbyVehicle = !isDriving && !this.seatedBench
       ? (this.sceneManager?.findNearestEnterableVehicle(liveX, liveZ, 2.4) ?? null)
       : null;
+    const benchMatch = !isDriving && !this.seatedBench
+      ? findNearestInteractiveBench(liveX, liveZ, 2.8)
+      : null;
+    const nearbyBench = benchMatch
+      ? {
+          id: benchMatch.bench.id,
+          name: benchMatch.bench.name,
+          isBeachSunset: benchMatch.bench.isBeachSunset,
+          distanceMeters: benchMatch.distanceMeters,
+        }
+      : null;
+    const vendorMatch = !isDriving && !this.seatedBench
+      ? findNearestStreetVendor(liveX, liveZ, 3.8)
+      : null;
+    const nearbyVendor = vendorMatch
+      ? {
+          id: vendorMatch.vendor.id,
+          name: vendorMatch.vendor.name,
+          malayalamName: vendorMatch.vendor.malayalamName,
+          specialty: vendorMatch.vendor.specialty,
+          distanceMeters: vendorMatch.distanceMeters,
+        }
+      : null;
+
     const nearbyInteraction: ContextualInteractionTarget | null = resolveContextualInteraction({
       nearbyBuilding,
       nearHome,
@@ -341,7 +396,25 @@ export class GameEngine {
       nearbyDeliveryPickup,
       nearbyDeliveryDropoff,
       isDriving,
+      isSeated: Boolean(this.seatedBench),
+      seatedBenchName: this.seatedBench?.name ?? null,
+      nearbyBench,
+      nearbyVendor,
     });
+
+    const ambientStats = this.sceneManager?.getAmbientStats(liveX, liveZ);
+    const baseMetrics = this.perf.getSnapshot();
+    const caps = this.renderEngine?.capabilities ?? null;
+    const isTouchDevice =
+      typeof window !== 'undefined' &&
+      (('ontouchstart' in window) || navigator.maxTouchPoints > 0);
+    const deviceProfile = caps?.isSoftwareGl
+      ? 'software_webgl'
+      : isTouchDevice
+        ? 'mobile_touch'
+        : baseMetrics.fps > 75
+          ? 'desktop_high_refresh'
+          : 'desktop_standard';
 
     return {
       mode: this.mode,
@@ -372,20 +445,33 @@ export class GameEngine {
       gazetteerCount: KOZHIKODE_GAZETTEER_PLACES.length,
       nearHome,
       homeDistanceMeters: homeDist,
+      isSeated: Boolean(this.seatedBench),
+      seatedBenchName: this.seatedBench?.name ?? null,
+      watchingSunset: this.watchingSunset,
+      nearbyBench,
+      nearbyVendor,
       nearbyBuilding,
       nearbyInteraction,
+      activeShopMenu: this.activeShopMenu,
+      activeDialogue: this.activeDialogue,
       vehicle: vehicleHud,
       delivery: deliverySnap,
       progression: this.progression.getState(),
       activeDestination: activeDestinationSnapshot,
-      ambientStats: this.sceneManager?.getAmbientStats(liveX, liveZ),
+      ambientStats,
       audio: this.audio.getSnapshot(),
       showDebugGrid: this.sceneManager?.isDebugGridVisible() ?? false,
       activeSlotId: this.activeSlotId,
       storageMode: this.storage.getStorageMode(),
-      capabilities: this.renderEngine?.capabilities ?? null,
+      capabilities: caps,
       settings: { ...this.settings },
-      metrics: this.perf.getSnapshot(),
+      metrics: {
+        ...baseMetrics,
+        activeNpcs: ambientStats?.activePedestrians ?? 0,
+        activeVehicles: ambientStats?.activeVehicles ?? 0,
+        resolutionScale: caps?.appliedPixelRatio ?? 1,
+        deviceProfile,
+      },
       slots: [...this.slots],
       lastError: this.lastError,
     };
@@ -410,6 +496,9 @@ export class GameEngine {
     this.audio.stopDrivingAudio();
 
     if (resetSpawn && this.sceneManager) {
+      this.standUpFromBench(false);
+      this.activeShopMenu = null;
+      this.activeDialogue = null;
       this.sceneManager.vehicleManager.clearAll(
         this.sceneManager.worldStreamer,
         this.sceneManager.trafficSystem,
@@ -584,6 +673,9 @@ export class GameEngine {
   returnToTitle(): void {
     this.audio.playUiSound('ui_back');
     this.audio.stopDrivingAudio();
+    this.standUpFromBench(false);
+    this.activeShopMenu = null;
+    this.activeDialogue = null;
     this.externalModalOpen = false;
     this.gameLoop?.setPaused(false);
     this.cameraManager?.setMode('title_orbit');
@@ -741,6 +833,11 @@ export class GameEngine {
       this.tryExitVehicle();
       return '';
     }
+    if (this.seatedBench) {
+      this.standUpFromBench();
+      return `Stood up from ${this.seatedBench?.name ?? 'bench'}`;
+    }
+
     const pState = this.player.getState();
     const hour = this.sceneManager?.getCurrentClockHour() ?? 17.6;
     const delSnap = this.delivery.buildHudSnapshot(pState.x, pState.z, hour);
@@ -771,26 +868,28 @@ export class GameEngine {
       this.tryEnterVehicle();
       return '';
     }
+
+    const vendorMatch = findNearestStreetVendor(pState.x, pState.z, 3.8);
+    if (vendorMatch && (!nearest || vendorMatch.distanceMeters <= nearest.distanceMeters + 0.5)) {
+      this.openShopMenuForVendor(vendorMatch.vendor);
+      this.advanceFavorFromLocation(vendorMatch.vendor.x, vendorMatch.vendor.z, vendorMatch.vendor.id);
+      return `Browsing ${vendorMatch.vendor.name}`;
+    }
+
+    const benchMatch = findNearestInteractiveBench(pState.x, pState.z, 2.8);
+    if (benchMatch && (!nearest || benchMatch.distanceMeters <= nearest.distanceMeters)) {
+      this.sitOnBench(benchMatch.bench);
+      return '';
+    }
+
     if (!nearest) {
       if (nearbyVehicle && !nearbyVehicle.canEnter && nearbyVehicle.reason) {
         return nearbyVehicle.reason;
       }
       const nearbyNpc = this.sceneManager?.getNearbyPedestrianForTalk(pState.x, pState.z, 2.6);
       if (nearbyNpc) {
-        const district = getDistrictAt(pState.x, pState.z);
-        const nearTeaShop =
-          (this.sceneManager?.getNearestTeaShopDistance(pState.x, pState.z) ?? 999) <= 22;
-        void this.audio.unlockFromGesture().then(() => {
-          this.audio.playGameEvent('npc_greet');
-        });
-        this.sceneManager?.triggerArjunAction('talk', 1.45);
-        const line = getFriendlyNpcGreeting(
-          nearbyNpc.id,
-          nearbyNpc.variant,
-          district.name,
-          nearTeaShop,
-        );
-        return `${nearbyNpc.label} · "${line}"`;
+        this.openNpcDialogue(nearbyNpc);
+        return '';
       }
       const homeDist = Math.hypot(
         pState.x - PROTAGONIST_HOME_COORDS.gateX,
@@ -819,16 +918,497 @@ export class GameEngine {
     }
     if (isTeaShop) {
       this.sceneManager?.triggerArjunAction('drink_tea', 1.6);
-      return `${b.name} (${b.malayalamName}) · Hot Meter Chai & Pazham Pori · Check Orders for pickups`;
+      this.openShopMenuForBuilding(b, nearRest?.restaurant ?? null);
+      this.advanceFavorFromLocation(b.interactionPoint.x, b.interactionPoint.z, b.id);
+      return `${b.name} (${b.malayalamName}) · Hot Meter Chai & Pazham Pori`;
     }
-    if (nearRest) {
+    if (
+      nearRest ||
+      b.archetype === 'restaurant' ||
+      b.archetype === 'bakery' ||
+      b.category === 'commercial'
+    ) {
       this.sceneManager?.triggerArjunAction('talk', 1.25);
-      return `${nearRest.restaurant.name} (${nearRest.restaurant.malayalamName}) · ${nearRest.restaurant.ambientTag}`;
+      this.openShopMenuForBuilding(b, nearRest?.restaurant ?? null);
+      this.advanceFavorFromLocation(b.interactionPoint.x, b.interactionPoint.z, b.id);
+      return nearRest
+        ? `${nearRest.restaurant.name} (${nearRest.restaurant.malayalamName}) · ${nearRest.restaurant.ambientTag}`
+        : `${b.name} (${b.malayalamName}) · Browse Menu & Refreshments`;
     }
     if (b.interiorEligible) {
       return `${b.name} (${b.malayalamName}) · Neighbourhood Hub`;
     }
     return `${b.name} (${b.malayalamName}) · Kozhikode Streetfront`;
+  }
+
+  sitOnBench(bench: InteractiveBenchSpec): void {
+    if (this.sceneManager?.vehicleManager.isDriving()) return;
+    if (this.seatedBench) {
+      this.standUpFromBench(false);
+    }
+    const pState = this.player.getState();
+    this.preSeatPos = {
+      x: pState.x,
+      y: pState.y,
+      z: pState.z,
+      heading: pState.heading,
+    };
+    this.activeShopMenu = null;
+    this.activeDialogue = null;
+    this.seatedBench = bench;
+    this.watchingSunset = bench.isBeachSunset;
+
+    const gy = this.sceneManager?.getGroundHeight(bench.seatX, bench.seatZ) ?? 0.18;
+    this.player.placeAtPose(bench.seatX, gy, bench.seatZ, bench.seatHeading);
+    this.sceneManager?.setArjunSustainedSeated(true);
+    this.sceneManager?.syncPlayerVisual(this.player.getState(), 0, this.cameraManager?.camera);
+    if (bench.isBeachSunset) {
+      this.cameraManager?.setScenicTargetOverride(true, bench.seatHeading);
+      this.progression.recordLifestyleActivity('watch_beach_sunset');
+    } else {
+      this.cameraManager?.setScenicTargetOverride(false);
+    }
+    this.progression.recordLifestyleActivity('sit_on_bench');
+    this.advanceFavorFromLocation(bench.x, bench.z, bench.id);
+    this.audio.playUiSound('ui_click');
+    this.pushInteractionNotice(
+      bench.isBeachSunset
+        ? `Seated at ${bench.name} · Watching the Arabian Sea sunset horizon`
+        : `Resting at ${bench.name}`,
+    );
+    void this.persistProgression();
+    this.emitHudImmediate();
+  }
+
+  standUpFromBench(emitNotice = true): void {
+    if (!this.seatedBench) return;
+    const bench = this.seatedBench;
+    const restore = this.preSeatPos;
+    this.seatedBench = null;
+    this.watchingSunset = false;
+    this.preSeatPos = null;
+    this.sceneManager?.setArjunSustainedSeated(false);
+    this.cameraManager?.setScenicTargetOverride(false);
+
+    const exitX = restore ? restore.x : bench.seatX + Math.sin(bench.seatHeading) * 0.9;
+    const exitZ = restore ? restore.z : bench.seatZ + Math.cos(bench.seatHeading) * 0.9;
+    const gy = this.sceneManager?.getGroundHeight(exitX, exitZ) ?? 0.18;
+    this.player.placeAtPose(exitX, gy, exitZ, restore ? restore.heading : bench.seatHeading);
+    this.sceneManager?.syncPlayerVisual(this.player.getState(), 0, this.cameraManager?.camera);
+    if (emitNotice) {
+      this.audio.playUiSound('ui_back');
+    }
+    this.emitHudImmediate();
+  }
+
+  toggleSunsetView(): void {
+    if (!this.seatedBench) return;
+    this.watchingSunset = !this.watchingSunset;
+    this.cameraManager?.setScenicTargetOverride(this.watchingSunset, this.seatedBench.seatHeading);
+    if (this.watchingSunset) {
+      this.progression.recordLifestyleActivity('watch_beach_sunset');
+      void this.persistProgression();
+    }
+    this.audio.playUiSound('ui_click');
+    this.emitHudImmediate();
+  }
+
+  private openShopMenuForVendor(vendor: (typeof STREET_VENDORS_CATALOG)[number]): void {
+    this.activeDialogue = null;
+    this.activeShopMenu = {
+      sourceId: vendor.id,
+      sourceKind: 'street_vendor',
+      name: vendor.name,
+      malayalamName: vendor.malayalamName,
+      areaLabel: vendor.areaLabel,
+      items: vendor.items.map((item) => ({ ...item })),
+    };
+    this.input.clearAll();
+    this.input.releasePointerLock();
+    this.audio.playUiSound('ui_click');
+    this.emitHudImmediate();
+  }
+
+  private openShopMenuForBuilding(
+    building: {
+      id: string;
+      name: string;
+      malayalamName: string;
+      districtId: string;
+      archetype: string;
+      futureHooks: { businessTag?: string };
+    },
+    restaurant: import('./types.ts').RestaurantSpec | null,
+  ): void {
+    const isTeaShop =
+      building.futureHooks.businessTag === 'chai_peedika_kerala' ||
+      restaurant?.category === 'tea_shop';
+    const isBakery =
+      restaurant?.category === 'bakery' || building.archetype === 'bakery';
+    const sourceKind: ShopSourceKind = isTeaShop
+      ? 'tea_shop'
+      : isBakery
+        ? 'bakery'
+        : 'restaurant';
+
+    let items: ShopMenuItem[];
+    if (isTeaShop && !restaurant) {
+      items = DEFAULT_CHAI_PEEDIKA_ITEMS.map((item) => ({ ...item }));
+    } else if (restaurant) {
+      const baseItems: ShopMenuItem[] = restaurant.menuItems.map((m) => ({
+        id: m.id,
+        name: m.name,
+        malayalamName: m.malayalamName,
+        priceInr: Math.max(20, Math.round(m.priceInr * 0.65)),
+        category:
+          restaurant.category === 'tea_shop'
+            ? 'tea'
+            : restaurant.category === 'bakery'
+              ? 'sweet'
+              : 'meal',
+        satisfactionNote: `Freshly served at ${restaurant.name} (${restaurant.areaLabel}).`,
+      }));
+      if (isTeaShop) {
+        items = [...DEFAULT_CHAI_PEEDIKA_ITEMS.slice(0, 2), ...baseItems];
+      } else {
+        items = baseItems;
+      }
+    } else {
+      items = isBakery
+        ? [
+            {
+              id: 'b_halwa',
+              name: 'Black Kozhikode Halwa Slice',
+              malayalamName: 'കറുത്ത ഹൽവ',
+              priceInr: 45,
+              category: 'sweet',
+              satisfactionNote: 'Rich coconut-oil & jaggery Kozhikode delicacy.',
+            },
+            {
+              id: 'b_egg_puff',
+              name: 'Warm Malabar Egg Puff',
+              malayalamName: 'മുട്ട പഫ്സ്',
+              priceInr: 32,
+              category: 'snack',
+              satisfactionNote: 'Flaky golden pastry straight from the bakery tray.',
+            },
+            {
+              id: 'b_rose_milk',
+              name: 'Chilled Rose Milk',
+              malayalamName: 'റോസ് മിൽക്ക്',
+              priceInr: 35,
+              category: 'drink',
+              satisfactionNote: 'Sweet chilled rose milk popular across Mittayi Theruvu.',
+            },
+          ]
+        : [
+            {
+              id: 'r_tea_combo',
+              name: 'Samovar Chai & Pazham Pori',
+              malayalamName: 'ചായ & പഴംപൊരി',
+              priceInr: 35,
+              category: 'tea',
+              satisfactionNote: 'Hot pulled Kerala tea paired with sweet banana fritter.',
+            },
+            {
+              id: 'r_porotta_curry',
+              name: 'Flaky Porotta & Roast Plate',
+              malayalamName: 'പൊറോട്ട & റോസ്റ്റ്',
+              priceInr: 120,
+              category: 'meal',
+              satisfactionNote: 'Warm Malabar porotta served hot at the counter.',
+            },
+          ];
+    }
+
+    this.activeDialogue = null;
+    this.activeShopMenu = {
+      sourceId: building.id,
+      sourceKind,
+      name: restaurant?.name ?? building.name,
+      malayalamName: restaurant?.malayalamName ?? building.malayalamName,
+      areaLabel: restaurant?.areaLabel ?? building.districtId.replace(/_/g, ' '),
+      restaurantId: restaurant?.id,
+      items,
+    };
+    this.input.clearAll();
+    this.input.releasePointerLock();
+    this.emitHudImmediate();
+  }
+
+  closeShopMenu(): void {
+    if (!this.activeShopMenu) return;
+    this.activeShopMenu = null;
+    this.audio.playUiSound('ui_back');
+    this.emitHudImmediate();
+  }
+
+  purchaseShopItem(sourceId: string, itemId: string): { ok: boolean; reason: string } {
+    const menu = this.activeShopMenu;
+    if (!menu || menu.sourceId !== sourceId) {
+      return { ok: false, reason: 'Shop menu is no longer open' };
+    }
+    const item = menu.items.find((i) => i.id === itemId);
+    if (!item) {
+      return { ok: false, reason: 'Item not found on menu' };
+    }
+    const txCat =
+      menu.sourceKind === 'tea_shop' || item.category === 'tea'
+        ? 'tea'
+        : menu.sourceKind === 'street_vendor'
+          ? 'vendor'
+          : 'food';
+    const spendRes = this.progression.spendCurrency(
+      item.priceInr,
+      txCat,
+      `${item.name} · ${menu.name}`,
+    );
+    if (!spendRes.ok) {
+      this.audio.playUiSound('ui_back');
+      this.pushInteractionNotice(spendRes.reason);
+      this.emitHudImmediate();
+      return { ok: false, reason: spendRes.reason };
+    }
+
+    if (menu.restaurantId) {
+      this.progression.discoverRestaurant(menu.restaurantId);
+    }
+    if (menu.sourceKind === 'tea_shop') {
+      this.progression.recordLifestyleActivity('visit_chai_peedika', true);
+    } else if (menu.sourceKind === 'bakery') {
+      this.progression.recordLifestyleActivity('explore_bakery', true);
+    } else if (menu.sourceKind === 'street_vendor') {
+      this.progression.recordLifestyleActivity('visit_street_vendor', true);
+    } else {
+      this.progression.recordLifestyleActivity('dine_at_restaurant', true);
+    }
+
+    const isDrink = item.category === 'tea' || item.category === 'drink';
+    this.sceneManager?.triggerArjunAction(isDrink ? 'drink_tea' : 'eat_snack', 1.65);
+    void this.audio.unlockFromGesture().then(() => {
+      if (isDrink) {
+        this.audio.triggerTeaShopSfx('glass_clink', 1.6);
+      } else {
+        this.audio.playGameEvent('food_pickup');
+      }
+    });
+
+    const pState = this.player.getState();
+    this.advanceFavorFromLocation(pState.x, pState.z, menu.sourceId);
+
+    const notice = `Enjoyed ${item.name} (-₹${item.priceInr}) · ${item.satisfactionNote}`;
+    this.activeShopMenu = null;
+    this.pushInteractionNotice(notice);
+    void this.persistProgression();
+    this.emitHudImmediate();
+    return { ok: true, reason: notice };
+  }
+
+  private openNpcDialogue(npc: {
+    id: string;
+    label: string;
+    variant: string;
+    distanceMeters: number;
+  }): void {
+    const pState = this.player.getState();
+    const district = getDistrictAt(pState.x, pState.z);
+    const nearTeaShop =
+      (this.sceneManager?.getNearestTeaShopDistance(pState.x, pState.z) ?? 999) <= 22;
+    void this.audio.unlockFromGesture().then(() => {
+      this.audio.playGameEvent('npc_greet');
+    });
+    this.sceneManager?.triggerArjunAction('talk', 1.5);
+
+    const state = this.progression.getState();
+    const activeFavor = state.activeFavor;
+    const canComplete =
+      Boolean(activeFavor) &&
+      activeFavor?.stage === 'return_to_npc' &&
+      Math.hypot(pState.x - activeFavor.completionX, pState.z - activeFavor.completionZ) <= 24;
+
+    if (canComplete && activeFavor) {
+      const spec = LOCAL_FAVORS_CATALOG.find((f) => f.id === activeFavor.favorId);
+      this.activeShopMenu = null;
+      this.activeDialogue = {
+        id: npc.id,
+        speakerName: activeFavor.npcName,
+        speakerRole: activeFavor.npcRole,
+        districtName: district.name,
+        message: spec?.completionLine ?? 'Thank you so much for helping out, Arjun!',
+        favorOffer: null,
+        canCompleteActiveFavor: true,
+      };
+      this.input.clearAll();
+      this.input.releasePointerLock();
+      this.emitHudImmediate();
+      return;
+    }
+
+    const line = getFriendlyNpcGreeting(npc.id, npc.variant, district.name, nearTeaShop);
+    const offer = !activeFavor
+      ? pickFavorOfferForDistrict(district.name, state.completedFavors)
+      : null;
+
+    this.activeShopMenu = null;
+    this.activeDialogue = {
+      id: npc.id,
+      speakerName: offer ? offer.npcName : npc.label,
+      speakerRole: offer ? offer.npcRole : `${district.name} Resident`,
+      districtName: district.name,
+      message: offer ? `${line} "${offer.promptLine}"` : line,
+      favorOffer: offer,
+      canCompleteActiveFavor: false,
+    };
+    this.input.clearAll();
+    this.input.releasePointerLock();
+    this.emitHudImmediate();
+  }
+
+  dismissDialogue(): void {
+    if (!this.activeDialogue) return;
+    this.activeDialogue = null;
+    this.audio.playUiSound('ui_back');
+    this.emitHudImmediate();
+  }
+
+  acceptOfferedFavor(): { ok: boolean; reason: string } {
+    const offer = this.activeDialogue?.favorOffer;
+    if (!offer) {
+      return { ok: false, reason: 'No local favour currently offered' };
+    }
+    const res = this.progression.startFavor(offer);
+    this.activeDialogue = null;
+    if (!res.ok) {
+      this.audio.playUiSound('ui_back');
+      this.pushInteractionNotice(res.reason);
+      this.emitHudImmediate();
+      return res;
+    }
+    const geo = worldToGeo(offer.targetX, offer.targetZ);
+    this.setDestinationWaypoint({
+      id: offer.id,
+      name: `Favor: ${offer.targetPlaceName}`,
+      malayalamName: offer.npcName,
+      worldX: offer.targetX,
+      worldZ: offer.targetZ,
+      lat: geo.lat,
+      lon: geo.lon,
+      source: 'gazetteer',
+    });
+    void this.audio.unlockFromGesture().then(() => {
+      this.audio.playGameEvent('order_accept');
+    });
+    this.pushInteractionNotice(res.reason);
+    void this.persistProgression();
+    this.emitHudImmediate();
+    return res;
+  }
+
+  completeNearbyFavor(): { ok: boolean; reason: string } {
+    const res = this.progression.completeActiveFavor();
+    this.activeDialogue = null;
+    if (!res.ok) {
+      this.audio.playUiSound('ui_back');
+      this.pushInteractionNotice(res.reason);
+      this.emitHudImmediate();
+      return { ok: false, reason: res.reason };
+    }
+    if (this.activeDestination?.id.startsWith('favor_')) {
+      this.activeDestination = null;
+      this.sceneManager?.setDestinationBeacon(null);
+    }
+    this.sceneManager?.triggerArjunAction('deliver_package', 1.45);
+    void this.audio.unlockFromGesture().then(() => {
+      this.audio.playGameEvent('reward_chime');
+    });
+    this.pushInteractionNotice(res.reason);
+    void this.persistProgression();
+    this.emitHudImmediate();
+    return { ok: true, reason: res.reason };
+  }
+
+  abandonActiveFavor(): void {
+    const abandoned = this.progression.getState().activeFavor;
+    if (!abandoned) return;
+    this.progression.abandonActiveFavor();
+    if (this.activeDestination?.id === abandoned.favorId) {
+      this.activeDestination = null;
+      this.sceneManager?.setDestinationBeacon(null);
+    }
+    this.audio.playUiSound('ui_back');
+    this.pushInteractionNotice(`Set aside favour for ${abandoned.npcName}`);
+    void this.persistProgression();
+    this.emitHudImmediate();
+  }
+
+  focusFavorWaypoint(): void {
+    const favor = this.progression.getState().activeFavor;
+    if (!favor) return;
+    const toCompletion = favor.stage === 'return_to_npc';
+    const x = toCompletion ? favor.completionX : favor.targetX;
+    const z = toCompletion ? favor.completionZ : favor.targetZ;
+    const geo = worldToGeo(x, z);
+    this.setDestinationWaypoint({
+      id: favor.favorId,
+      name: toCompletion ? `Return: ${favor.completionPlaceName}` : `Favor: ${favor.targetPlaceName}`,
+      malayalamName: favor.npcName,
+      worldX: x,
+      worldZ: z,
+      lat: geo.lat,
+      lon: geo.lon,
+      source: 'gazetteer',
+    });
+    this.pushInteractionNotice(
+      toCompletion
+        ? `Route set to ${favor.npcName} (${favor.completionPlaceName})`
+        : `Route set to ${favor.targetPlaceName}`,
+    );
+  }
+
+  private advanceFavorFromLocation(x: number, z: number, _sourceId?: string): void {
+    const favor = this.progression.getState().activeFavor;
+    if (!favor || favor.stage !== 'collect_or_visit') return;
+    if (Math.hypot(x - favor.targetX, z - favor.targetZ) <= 18) {
+      if (this.progression.advanceFavorStage()) {
+        const geo = worldToGeo(favor.completionX, favor.completionZ);
+        this.setDestinationWaypoint({
+          id: favor.favorId,
+          name: `Return: ${favor.completionPlaceName}`,
+          malayalamName: favor.npcName,
+          worldX: favor.completionX,
+          worldZ: favor.completionZ,
+          lat: geo.lat,
+          lon: geo.lon,
+          source: 'gazetteer',
+        });
+        this.pushInteractionNotice(
+          `Picked up for ${favor.npcName}! Head to ${favor.completionPlaceName} to hand it over (+₹${favor.rewardInr})`,
+        );
+        void this.persistProgression();
+      }
+    }
+  }
+
+  purchaseVehicleUpgrade(
+    modelId: VehicleModelId,
+    upgradeId: VehicleUpgradeId,
+  ): { ok: boolean; reason: string } {
+    const res = this.progression.purchaseVehicleUpgrade(modelId, upgradeId);
+    if (!res.ok) {
+      this.pushInteractionNotice(res.reason);
+      this.audio.playUiSound('ui_back');
+      this.emitHudImmediate();
+      return res;
+    }
+    const upgrades = this.progression.getVehicleUpgrades(modelId);
+    this.sceneManager?.vehicleManager.applyUpgradesToModel(modelId, upgrades);
+    void this.audio.unlockFromGesture().then(() => {
+      this.audio.playGameEvent('reward_chime');
+    });
+    this.pushInteractionNotice(res.reason);
+    void this.persistProgression();
+    this.emitHudImmediate();
+    return res;
   }
 
   private pushInteractionNotice(text: string): void {
@@ -1191,6 +1771,9 @@ export class GameEngine {
   }
 
   private teleportTo(x: number, z: number, heading: number): void {
+    this.standUpFromBench(false);
+    this.activeShopMenu = null;
+    this.activeDialogue = null;
     if (this.sceneManager?.vehicleManager.isDriving()) {
       const active = this.sceneManager.vehicleManager.getActiveVehicleEntity();
       if (active) {
@@ -1304,6 +1887,10 @@ export class GameEngine {
     this.cameraManager?.setThirdPersonPreset(next.cameraPreset);
     this.cameraManager?.setDistanceScale(next.cameraDistanceScale);
     this.cameraManager?.setMotionSensitivity(next.motionSensitivity);
+    this.sceneManager?.vehicleManager.setSpeedConfig({
+      speedMode: next.vehicleSpeedMode,
+      maxSpeedKmh: next.vehicleMaxSpeedKmh,
+    });
   }
 
   async resetSettings(): Promise<void> {
@@ -1531,14 +2118,30 @@ export class GameEngine {
             length: ds.profile.length,
             height: ds.profile.height,
             isReversing: ds.isReversing,
+            category: ds.profile.category,
+            steerNorm: ds.steerNorm,
+            forwardSpeedMps: ds.forwardSpeedMps,
           };
         }
       } else {
         this.audio.updateDrivingAudio(fixedDt, null);
-        const camYaw = this.cameraManager?.getYaw() ?? 0;
-        const obstacles = this.sceneManager?.getDynamicObstacles();
-        const moveState = this.player.update(fixedDt, frameInput, camYaw, obstacles);
-        this.sceneManager?.syncPlayerVisual(moveState, fixedDt, this.cameraManager?.camera);
+        if (this.seatedBench) {
+          const moveInputMag = Math.hypot(frameInput.moveX, frameInput.moveY);
+          if (moveInputMag > 0.25 || frameInput.justPressed.jump) {
+            this.standUpFromBench();
+          } else {
+            this.sceneManager?.syncPlayerVisual(
+              this.player.getState(),
+              fixedDt,
+              this.cameraManager?.camera,
+            );
+          }
+        } else {
+          const camYaw = this.cameraManager?.getYaw() ?? 0;
+          const obstacles = this.sceneManager?.getDynamicObstacles();
+          const moveState = this.player.update(fixedDt, frameInput, camYaw, obstacles);
+          this.sceneManager?.syncPlayerVisual(moveState, fixedDt, this.cameraManager?.camera);
+        }
       }
 
       // Advance active delivery kitchen countdown, transit status & city discovery
@@ -1574,7 +2177,52 @@ export class GameEngine {
             `Discovered ${nearRest.restaurant.name} (${nearRest.restaurant.areaLabel})`,
           );
         }
-        if (newDist || newRest) {
+
+        let newLandmark = false;
+        for (let i = 0; i < KOZHIKODE_LANDMARKS.length; i++) {
+          const lm = KOZHIKODE_LANDMARKS[i];
+          if (Math.hypot(livePos.x - lm.worldX, livePos.z - lm.worldZ) <= lm.discoveryRadiusMeters) {
+            if (this.progression.discoverLandmark(lm.id)) {
+              newLandmark = true;
+              this.pushInteractionNotice(`Discovered Landmark: ${lm.name} (${lm.malayalamName})`);
+              this.audio.playGameEvent('notification');
+            }
+          }
+        }
+
+        let newActivity = false;
+        if (!isDrivingNow && livePos.x <= -70.5 && Math.abs(livePos.z) <= 160) {
+          if (this.progression.recordLifestyleActivity('walk_kozhikode_beach')) {
+            newActivity = true;
+            this.pushInteractionNotice('Kozhikode Beach Sands · Walked down to the Arabian Sea shoreline');
+          }
+        }
+
+        const favor = this.progression.getState().activeFavor;
+        if (favor && favor.stage === 'collect_or_visit') {
+          if (Math.hypot(livePos.x - favor.targetX, livePos.z - favor.targetZ) <= 14) {
+            if (this.progression.advanceFavorStage()) {
+              newActivity = true;
+              const geo = worldToGeo(favor.completionX, favor.completionZ);
+              this.setDestinationWaypoint({
+                id: favor.favorId,
+                name: `Return: ${favor.completionPlaceName}`,
+                malayalamName: favor.npcName,
+                worldX: favor.completionX,
+                worldZ: favor.completionZ,
+                lat: geo.lat,
+                lon: geo.lon,
+                source: 'gazetteer',
+              });
+              this.pushInteractionNotice(
+                `Picked up for ${favor.npcName}! Return to ${favor.completionPlaceName}`,
+              );
+              this.audio.playGameEvent('food_pickup');
+            }
+          }
+        }
+
+        if (newDist || newRest || newLandmark || newActivity) {
           void this.persistProgression();
         }
       }
@@ -1670,7 +2318,8 @@ export class GameEngine {
 
   private emitHudThrottled(): void {
     const now = performance.now();
-    if (now - this.lastHudEmitMs < 100) {
+    const minIntervalMs = this.mode === 'playing' ? 160 : 400;
+    if (now - this.lastHudEmitMs < minIntervalMs) {
       return;
     }
     this.lastHudEmitMs = now;

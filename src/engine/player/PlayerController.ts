@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import type { InputFrameState } from '../input/InputManager.ts';
-import { getCoastlineXAtZ } from '../world/GeoProjection.ts';
+import { getWalkableShoreXAtZ } from '../world/GeoProjection.ts';
 import { KOZHIKODE_WORLD_BOUNDS } from '../world/KozhikodeGeography.ts';
+import { SpatialHashGrid2D } from '../world/SpatialHashGrid.ts';
 
 export interface StaticAabbCollider {
   minX: number;
@@ -59,8 +60,8 @@ function clampToDistrictLand(x: number, z: number): { x: number; z: number } {
     KOZHIKODE_WORLD_BOUNDS.minZ + 6,
     KOZHIKODE_WORLD_BOUNDS.maxZ - 6,
   );
-  // Keep player east of Arabian Sea shoreline (-68 along downtown promenade)
-  const coastLimitX = Math.max(KOZHIKODE_WORLD_BOUNDS.minX + 10, getCoastlineXAtZ(clampedZ));
+  // Keep player east of Arabian Sea water's edge (-94.5m on walkable Kozhikode Beach sands)
+  const coastLimitX = Math.max(KOZHIKODE_WORLD_BOUNDS.minX + 10, getWalkableShoreXAtZ(clampedZ));
   const clampedX = THREE.MathUtils.clamp(x, coastLimitX, KOZHIKODE_WORLD_BOUNDS.maxX - 10);
   return { x: clampedX, z: clampedZ };
 }
@@ -96,6 +97,10 @@ export class PlayerController {
   private smoothingMode: 'auto' | 'always' | 'instant' = 'auto';
 
   private colliders: StaticAabbCollider[] = [];
+  private readonly colliderGrid = new SpatialHashGrid2D<StaticAabbCollider>(20);
+  private readonly colliderQueryOut: StaticAabbCollider[] = [];
+  private indexedColliderRef: StaticAabbCollider[] | null = null;
+  private indexedColliderLen = -1;
   private groundHeightFn: (x: number, z: number) => number = () => 0.18;
 
   setSmoothLocomotionMode(mode: 'auto' | 'always' | 'instant'): void {
@@ -108,6 +113,15 @@ export class PlayerController {
   ): void {
     this.colliders = colliders;
     this.groundHeightFn = groundHeightFn;
+    if (colliders !== this.indexedColliderRef || colliders.length !== this.indexedColliderLen) {
+      this.colliderGrid.clear();
+      for (let i = 0; i < colliders.length; i++) {
+        const box = colliders[i];
+        this.colliderGrid.insertAabb(box.minX, box.minZ, box.maxX, box.maxZ, box);
+      }
+      this.indexedColliderRef = colliders;
+      this.indexedColliderLen = colliders.length;
+    }
     const gY = this.groundHeightFn(this.position.x, this.position.z);
     if (this.isGrounded) {
       this.position.y = gY;
@@ -121,6 +135,27 @@ export class PlayerController {
     this.position.set(safe.x, gY, safe.z);
     this.visualY = gY;
     this.heading = heading;
+    this.isMoving = false;
+    this.isSprinting = false;
+    this.currentSpeed = 0;
+    this.vx = 0;
+    this.vz = 0;
+    this.verticalVelocity = 0;
+    this.isGrounded = true;
+    this.turnRate = 0;
+    this.groundSlope = 0;
+    this.movementGait = 'idle';
+    this.accelerationState = 'idle';
+  }
+
+  /**
+   * Places Arjun directly at a world pose (e.g., seated on a promenade bench or standing up beside it).
+   */
+  placeAtPose(x: number, y: number, z: number, heading: number): void {
+    const safe = clampToDistrictLand(x, z);
+    this.position.set(safe.x, y, safe.z);
+    this.visualY = y;
+    this.heading = normalizeAngle(heading);
     this.isMoving = false;
     this.isSprinting = false;
     this.currentSpeed = 0;
@@ -344,9 +379,13 @@ export class PlayerController {
     const r = this.colliderRadius;
 
     for (let iter = 0; iter < 3; iter++) {
-      // 1. Static buildings, walls, Tea Peedika booths & parked vehicles
-      for (let i = 0; i < this.colliders.length; i++) {
-        const box = this.colliders[i];
+      // 1. Static buildings, walls, Tea Peedika booths & parked vehicles (spatial-hash indexed)
+      const boxes =
+        this.colliders.length > 16
+          ? this.colliderGrid.queryRadius(rx, rz, r + 1.5, this.colliderQueryOut)
+          : this.colliders;
+      for (let i = 0; i < boxes.length; i++) {
+        const box = boxes[i];
         const closestX = Math.max(box.minX, Math.min(rx, box.maxX));
         const closestZ = Math.max(box.minZ, Math.min(rz, box.maxZ));
         const dx = rx - closestX;
@@ -380,7 +419,7 @@ export class PlayerController {
           const v = vehicles[i];
           const dx = rx - v.x;
           const dz = rz - v.z;
-          if (dx * dx + dz * dz > 49) continue; // >7m away quick reject
+          if (Math.abs(dx) > 7 || Math.abs(dz) > 7 || dx * dx + dz * dz > 49) continue;
 
           const sinH = Math.sin(v.heading);
           const cosH = Math.cos(v.heading);
@@ -428,6 +467,7 @@ export class PlayerController {
           const ped = pedestrians[i];
           const dx = rx - ped.x;
           const dz = rz - ped.z;
+          if (Math.abs(dx) > minPedDist || Math.abs(dz) > minPedDist) continue;
           const dSq = dx * dx + dz * dz;
           if (dSq < minPedDistSq) {
             if (dSq > 1e-6) {

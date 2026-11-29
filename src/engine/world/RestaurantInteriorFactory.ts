@@ -7,6 +7,7 @@ import {
   poseNpcSeated,
   type ArticulatedKeralaNpcRig,
 } from './KeralaNpcRig.ts';
+import { mergeGroupStaticMeshes } from './MeshMergeUtils.ts';
 
 export type RestaurantNpcState =
   | 'stirring_pot'
@@ -98,7 +99,7 @@ interface SharedInteriorAssets {
   warmAccentWallMat: THREE.MeshStandardMaterial;
   counterMarbleMat: THREE.MeshStandardMaterial;
   stainlessMat: THREE.MeshStandardMaterial;
-  glassDisplayMat: THREE.MeshPhysicalMaterial;
+  glassDisplayMat: THREE.MeshStandardMaterial;
   woodTableMat: THREE.MeshStandardMaterial;
   chairFrameMat: THREE.MeshStandardMaterial;
   cushionedSeatMat: THREE.MeshStandardMaterial;
@@ -123,12 +124,12 @@ function getSharedInteriorAssets(): SharedInteriorAssets {
       warmAccentWallMat: new THREE.MeshStandardMaterial({ color: 0x8f341b, roughness: 0.78 }),
       counterMarbleMat: new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.24, metalness: 0.06 }),
       stainlessMat: new THREE.MeshStandardMaterial({ color: 0xdbe3ec, roughness: 0.25, metalness: 0.85 }),
-      glassDisplayMat: new THREE.MeshPhysicalMaterial({
+      glassDisplayMat: new THREE.MeshStandardMaterial({
         color: 0xe0f2fe,
-        roughness: 0.08,
+        roughness: 0.1,
+        metalness: 0.12,
         transparent: true,
         opacity: 0.34,
-        clearcoat: 1,
       }),
       woodTableMat: new THREE.MeshStandardMaterial({ color: 0x6b3a1c, roughness: 0.62 }),
       chairFrameMat: new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.45, metalness: 0.55 }),
@@ -462,6 +463,7 @@ export function buildRestaurantGroundInterior(
     warmGlassPanels.push(bulb);
 
     const fan = buildCeilingFan(assets, lx, floorY + h - 0.12, -0.35);
+    fan.userData.noMerge = true;
     group.add(fan);
     ceilingFans.push(fan);
   }
@@ -469,18 +471,19 @@ export function buildRestaurantGroundInterior(
   // 5. Category-Specific Kitchen Counter, Cooking Station, Food Models & Seating
   const counterZ = -d * 0.14;
   const counterW = Math.min(w * 0.62, 7.6);
-  const counterBase = addBox(group, assets.box, assets.woodTableMat, counterW, 0.96, 0.82, -w * 0.08, floorY + 0.48, counterZ, true);
+  const counterBase = addBox(group, assets.box, assets.woodTableMat, counterW, 0.96, 0.82, -w * 0.08, floorY + 0.48, counterZ, false);
   void counterBase;
   addBox(group, assets.box, assets.counterMarbleMat, counterW + 0.14, 0.08, 0.94, -w * 0.08, floorY + 0.98, counterZ, false);
 
   // Rear cooking bench
-  addBox(group, assets.box, assets.stainlessMat, counterW, 0.9, 0.76, -w * 0.08, floorY + 0.45, -d / 2 + 0.85, true);
+  addBox(group, assets.box, assets.stainlessMat, counterW, 0.9, 0.76, -w * 0.08, floorY + 0.45, -d / 2 + 0.85, false);
 
   const registerSteam = (sx: number, sy: number, sz: number, count = 3) => {
     for (let i = 0; i < count; i++) {
       const puff = new THREE.Mesh(assets.sphere, assets.steamMat);
       puff.scale.setScalar(0.14);
       puff.position.set(sx, sy + i * 0.18, sz);
+      puff.userData.noMerge = true;
       group.add(puff);
       steamPuffs.push({
         mesh: puff,
@@ -504,7 +507,8 @@ export function buildRestaurantGroundInterior(
     seated = false,
     heldProp?: THREE.Object3D,
   ): ArticulatedKeralaNpcRig => {
-    const rig = createKeralaNpcRig(variant, seed, 60);
+    const rig = createKeralaNpcRig(variant, seed, 30);
+    rig.lod.userData.noMerge = true;
     rig.lod.position.set(nx, floorY + 0.08, nz);
     rig.lod.rotation.y = yaw;
     if (seated) {
@@ -586,6 +590,7 @@ export function buildRestaurantGroundInterior(
     const spitMeat = new THREE.Mesh(assets.cyl, assets.rotisserieMeatMat);
     spitMeat.scale.set(0.32, 0.68, 0.32);
     spitMeat.position.set(-w * 0.26, floorY + 1.52, counterZ - 0.05);
+    spitMeat.userData.noMerge = true;
     group.add(spitShaft, spitMeat);
     rotisseries.push(spitMeat);
 
@@ -739,6 +744,9 @@ export function buildRestaurantGroundInterior(
       assets.lanternEmissiveMat.emissiveIntensity = 0.72 + nightGlowFactor * 1.65;
     },
   };
+
+  // Merge static interior shells, counters, tables, chairs, and display food props by material
+  mergeGroupStaticMeshes(group, { namePrefix: 'rest_interior' });
 
   return { group, instance };
 }

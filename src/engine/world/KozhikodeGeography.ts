@@ -179,8 +179,17 @@ export function getWorldBiomeAt(x: number, z: number): KozhikodeBiomeType {
 
 export function getGroundHeightAt(x: number, z: number): number {
   const coastX = getCoastlineXAtZ(z);
+  // Smooth stepped transition along the 3 coastal seawall beach-access stairs
+  const onCoastalStairs =
+    (z >= -22 && z <= -14) ||
+    (z >= 8 && z <= 16) ||
+    (z >= 114 && z <= 122);
+  if (onCoastalStairs && x >= -69.5 && x <= -67.8) {
+    const t = Math.max(0, Math.min(1, (x - -69.5) / (-67.8 - -69.5)));
+    return 0.18 * t;
+  }
   // Arabian Sea shoreline & sand strip west of coastal seawall
-  if (x < coastX + 0.5) {
+  if (x < coastX + 0.5 || (x < -69.5 && z >= -240 && z <= 250)) {
     return 0.0;
   }
 
@@ -200,14 +209,19 @@ export function getGroundHeightAt(x: number, z: number): number {
         return 0.02;
       }
     }
+    // Check transition district roads exiting downtown bounds
+    const edgeRoadCheck = isPointOnDistrictRoad(x, z);
+    if (edgeRoadCheck.onRoad) {
+      return 0.02;
+    }
     return 0.18;
   }
 
-  // Outer District terrain: smooth coastal/midland/highland elevation
+  // Outer District terrain: smooth coastal/midland/highland elevation matched to downtown 0.18m ground level
   const baseElevation = getHighlandElevationAt(x, z);
   const roadCheck = isPointOnDistrictRoad(x, z);
   if (roadCheck.onRoad) {
-    return Math.max(0.02, baseElevation * 0.85);
+    return Math.max(0.02, baseElevation + 0.03);
   }
-  return baseElevation + 0.14;
+  return baseElevation + 0.18;
 }

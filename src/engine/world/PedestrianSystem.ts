@@ -1,12 +1,34 @@
 import * as THREE from 'three';
 import type { GraphicsPresetProfile } from '../assets/AssetRegistry.ts';
 import type { StaticAabbCollider } from '../player/PlayerController.ts';
+import { KOZHIKODE_GAZETTEER_PLACES } from './KozhikodeGazetteer.ts';
 import { getGroundHeightAt } from './KozhikodeGeography.ts';
 import {
   createKeralaNpcRig,
   type ArticulatedKeralaNpcRig,
   type KeralaPedestrianVariant,
 } from './KeralaNpcRig.ts';
+import { SpatialHashGrid2D } from './SpatialHashGrid.ts';
+
+const pedColliderGridCache = new WeakMap<
+  StaticAabbCollider[],
+  { length: number; grid: SpatialHashGrid2D<StaticAabbCollider> }
+>();
+
+function getPedColliderGrid(colliders: StaticAabbCollider[]): SpatialHashGrid2D<StaticAabbCollider> {
+  let cached = pedColliderGridCache.get(colliders);
+  if (!cached || cached.length !== colliders.length) {
+    const grid = cached?.grid ?? new SpatialHashGrid2D<StaticAabbCollider>(20);
+    grid.clear();
+    for (let i = 0; i < colliders.length; i++) {
+      const box = colliders[i];
+      grid.insertAabb(box.minX, box.minZ, box.maxX, box.maxZ, box);
+    }
+    cached = { length: colliders.length, grid };
+    pedColliderGridCache.set(colliders, cached);
+  }
+  return cached.grid;
+}
 
 export type PedestrianBehaviorState =
   | 'walk'
@@ -228,6 +250,63 @@ const PEDESTRIAN_ROUTES: SidewalkRoute[] = [
   },
 ];
 
+const CORE_DOWNTOWN_ROUTE_COUNT = PEDESTRIAN_ROUTES.length;
+
+function makeDistrictTownSidewalkRoutes(): SidewalkRoute[] {
+  const hubIds = [
+    'west_hill_town',
+    'nadakkavu',
+    'thondayad',
+    'medical_college',
+    'kallai_bridge',
+    'beypore_harbour',
+    'feroke',
+    'elathur',
+    'kappad',
+    'kunnamangalam',
+    'koyilandy',
+    'ramanattukara',
+    'vellimadukunnu',
+    'koduvally',
+    'thamarassery',
+    'vatakara',
+  ];
+
+  const out: SidewalkRoute[] = [];
+  for (const id of hubIds) {
+    const place = KOZHIKODE_GAZETTEER_PLACES.find((p) => p.id === id);
+    if (!place) continue;
+    const cx = place.worldX;
+    const cz = place.worldZ;
+    // Offset safely off main highway centerlines into roadside bazaar/promenade loops
+    out.push({
+      id: `town_${id}_east`,
+      districtId: id,
+      loop: true,
+      waypoints: [
+        { x: cx + 13, z: cz - 14, pauseSec: 2.8, faceYaw: Math.PI / 2 },
+        { x: cx + 14, z: cz + 12, pauseSec: 3.4, isBusStop: true, faceYaw: -Math.PI / 2 },
+        { x: cx + 26, z: cz + 14, pauseSec: 2.2 },
+        { x: cx + 25, z: cz - 12, pauseSec: 2.5 },
+      ],
+    });
+    out.push({
+      id: `town_${id}_west`,
+      districtId: id,
+      loop: true,
+      waypoints: [
+        { x: cx - 13, z: cz + 14, pauseSec: 3.0, faceYaw: -Math.PI / 2 },
+        { x: cx - 14, z: cz - 14, pauseSec: 2.6 },
+        { x: cx - 25, z: cz - 12, pauseSec: 3.1 },
+        { x: cx - 24, z: cz + 13, pauseSec: 2.4 },
+      ],
+    });
+  }
+  return out;
+}
+
+PEDESTRIAN_ROUTES.push(...makeDistrictTownSidewalkRoutes());
+
 const VARIANTS: KeralaPedestrianVariant[] = [
   'man',
   'woman',
@@ -254,6 +333,10 @@ function getPedestrianBudget(tier: GraphicsPresetProfile['tier']): number {
 export class PedestrianSystem {
   readonly root = new THREE.Group();
   private readonly pedestrians: ActivePedestrian[] = [];
+  private readonly pedGrid = new SpatialHashGrid2D<ActivePedestrian>(12);
+  private readonly pedQueryOut: ActivePedestrian[] = [];
+  private readonly colliderQueryOut: StaticAabbCollider[] = [];
+  private readonly nearbyRouteIndices: number[] = [];
   private targetCount = 32;
   private accumulatorStep = 0;
 
@@ -298,14 +381,14 @@ export class PedestrianSystem {
   private spawnPedestrians(): void {
     const maxPool = 52;
     for (let i = 0; i < maxPool; i++) {
-      const routeIdx = i % PEDESTRIAN_ROUTES.length;
+      const routeIdx = i % CORE_DOWNTOWN_ROUTE_COUNT;
       const route = PEDESTRIAN_ROUTES[routeIdx];
       const wpIdx = (i * 2) % route.waypoints.length;
       const wp = route.waypoints[wpIdx];
 
       // Guarantee every one of the 7 demographic variants is richly represented
       const variant = VARIANTS[i % VARIANTS.length];
-      const rig = createKeralaNpcRig(variant, i * 13 + 5, 55);
+      const rig = createKeralaNpcRig(variant, i * 13 + 5, 28);
 
       // Pair some NPCs into walking groups (side-by-side companion lateral offset)
       const isGrouped = i % 4 === 1;
@@ -342,6 +425,36 @@ export class PedestrianSystem {
     }
   }
 
+  private tryRelocatePedestrianNearFocus(
+    p: ActivePedestrian,
+    focusX: number,
+    focusZ: number,
+    slotIdx: number,
+    nearbyRoutes: number[],
+  ): boolean {
+    if (nearbyRoutes.length === 0) return false;
+    const rIdx = nearbyRoutes[(slotIdx + p.seed) % nearbyRoutes.length];
+    const route = PEDESTRIAN_ROUTES[rIdx];
+    const wpIdx = (p.seed * 3) % route.waypoints.length;
+    const wp = route.waypoints[wpIdx];
+    const wx = wp.x + p.lateralOffset;
+    const wz = wp.z;
+    const dSq = (wx - focusX) * (wx - focusX) + (wz - focusZ) * (wz - focusZ);
+    if (dSq < 10 * 10 || dSq > 160 * 160) return false;
+
+    const wy = getGroundHeightAt(wx, wz);
+    p.routeIndex = rIdx;
+    p.waypointIndex = (wpIdx + 1) % route.waypoints.length;
+    p.x = wx;
+    p.y = wy;
+    p.z = wz;
+    p.state = wp.isBusStop ? 'bus_wait' : 'walk';
+    p.pauseTimerSec = wp.isBusStop ? 2.0 : 0;
+    p.rig.lod.position.set(wx, wy, wz);
+    p.rig.lod.visible = true;
+    return true;
+  }
+
   update(
     dt: number,
     focusX: number,
@@ -354,19 +467,47 @@ export class PedestrianSystem {
     const safeDt = Math.min(dt, 0.05);
     this.accumulatorStep = (this.accumulatorStep + 1) % 2;
 
+    let routesScanned = false;
+    this.pedGrid.clear();
+
     for (let i = 0; i < this.pedestrians.length; i++) {
       const p = this.pedestrians[i];
       if (i >= this.targetCount) {
         p.rig.lod.visible = false;
         continue;
       }
+      const dSq = (p.x - focusX) * (p.x - focusX) + (p.z - focusZ) * (p.z - focusZ);
+      if (dSq > 165 * 165) {
+        if (!routesScanned) {
+          routesScanned = true;
+          this.nearbyRouteIndices.length = 0;
+          for (let r = 0; r < PEDESTRIAN_ROUTES.length; r++) {
+            const w0 = PEDESTRIAN_ROUTES[r].waypoints[0];
+            if ((w0.x - focusX) * (w0.x - focusX) + (w0.z - focusZ) * (w0.z - focusZ) <= 155 * 155) {
+              this.nearbyRouteIndices.push(r);
+            }
+          }
+        }
+        if (!this.tryRelocatePedestrianNearFocus(p, focusX, focusZ, i, this.nearbyRouteIndices)) {
+          p.rig.lod.visible = false;
+          continue;
+        }
+      } else {
+        p.rig.lod.visible = true;
+      }
+      this.pedGrid.insertPoint(p.x, p.z, 1.0, p);
+    }
 
-      const distToFocus = Math.hypot(p.x - focusX, p.z - focusZ);
-      if (distToFocus > 165) {
-        p.rig.lod.visible = false;
+    const colliderGrid = colliders.length > 16 ? getPedColliderGrid(colliders) : null;
+    const nowSec = typeof performance !== 'undefined' ? performance.now() * 0.001 : 0;
+
+    for (let i = 0; i < this.pedestrians.length; i++) {
+      const p = this.pedestrians[i];
+      if (i >= this.targetCount || !p.rig.lod.visible) {
         continue;
       }
-      p.rig.lod.visible = true;
+
+      const distToFocus = Math.hypot(p.x - focusX, p.z - focusZ);
 
       // Throttle distant NPC animation updates cleanly on alternating frames
       const isDistant = distToFocus > 62;
@@ -388,15 +529,17 @@ export class PedestrianSystem {
       if (playerPos) {
         const pdx = p.x - playerPos.x;
         const pdz = p.z - playerPos.z;
-        const pDist = Math.hypot(pdx, pdz);
-        if (pDist < 2.2 && pDist > 0.01) {
-          playerClose = true;
-          p.state = 'player_react';
-          const push = (2.2 - pDist) * 1.4;
-          avoidX += (pdx / pDist) * push;
-          avoidZ += (pdz / pDist) * push;
-          const lookToPlayer = Math.atan2(playerPos.x - p.x, playerPos.z - p.z);
-          p.rig.headGroup.rotation.y = Math.max(-0.65, Math.min(0.65, lookToPlayer - p.heading));
+        if (Math.abs(pdx) < 2.3 && Math.abs(pdz) < 2.3) {
+          const pDist = Math.hypot(pdx, pdz);
+          if (pDist < 2.2 && pDist > 0.01) {
+            playerClose = true;
+            p.state = 'player_react';
+            const push = (2.2 - pDist) * 1.4;
+            avoidX += (pdx / pDist) * push;
+            avoidZ += (pdz / pDist) * push;
+            const lookToPlayer = Math.atan2(playerPos.x - p.x, playerPos.z - p.z);
+            p.rig.headGroup.rotation.y = Math.max(-0.65, Math.min(0.65, lookToPlayer - p.heading));
+          }
         } else {
           p.rig.headGroup.rotation.y *= Math.max(0, 1 - 6 * effDt);
         }
@@ -404,12 +547,13 @@ export class PedestrianSystem {
 
       // 2. Yield to moving traffic on crosswalks
       let vehicleDanger = false;
-      if (wp.isCrosswalk || p.state === 'yield_vehicle') {
+      if ((wp.isCrosswalk || p.state === 'yield_vehicle') && vehicles.length > 0) {
         for (let vIdx = 0; vIdx < vehicles.length; vIdx++) {
           const v = vehicles[vIdx];
           if (v.speed < 0.8) continue;
           const vdx = p.x - v.x;
           const vdz = p.z - v.z;
+          if (Math.abs(vdx) > 10 || Math.abs(vdz) > 10) continue;
           const distV = Math.hypot(vdx, vdz);
           if (distV < 9.5) {
             const vFwdX = Math.sin(v.heading);
@@ -425,10 +569,11 @@ export class PedestrianSystem {
         }
       }
 
-      // 3. Inter-pedestrian soft separation (except walking companions keep casual spacing)
-      for (let j = 0; j < this.pedestrians.length; j++) {
-        if (i === j || j >= this.targetCount || !this.pedestrians[j].rig.lod.visible) continue;
-        const o = this.pedestrians[j];
+      // 3. Inter-pedestrian soft separation via SpatialHashGrid2D
+      const neighbors = this.pedGrid.queryRadius(p.x, p.z, 1.5, this.pedQueryOut);
+      for (let j = 0; j < neighbors.length; j++) {
+        const o = neighbors[j];
+        if (o === p) continue;
         const dx = p.x - o.x;
         const dz = p.z - o.z;
         const dSq = dx * dx + dz * dz;
@@ -463,7 +608,6 @@ export class PedestrianSystem {
               p.heading = wp.faceYaw;
             }
           }
-          // Advance to next waypoint
           const nextIdx = p.waypointIndex + p.direction;
           if (nextIdx >= route.waypoints.length) {
             p.waypointIndex = 0;
@@ -475,7 +619,6 @@ export class PedestrianSystem {
         } else {
           isActuallyWalking = true;
           let stepSpeed = p.baseWalkSpeed;
-          // Stay synced near walking partner if part of pair
           if (p.groupIndex >= 0 && p.groupIndex < this.pedestrians.length) {
             const partner = this.pedestrians[p.groupIndex];
             const gap = Math.hypot(partner.x - p.x, partner.z - p.z);
@@ -486,9 +629,12 @@ export class PedestrianSystem {
           let nextX = p.x + (dirX * stepSpeed + avoidX * 0.65) * effDt;
           let nextZ = p.z + (dirZ * stepSpeed + avoidZ * 0.65) * effDt;
 
-          // Resolve static building collider pushout
-          for (let c = 0; c < colliders.length; c++) {
-            const col = colliders[c];
+          // Resolve static building collider pushout via spatial hash
+          const nearbyCols = colliderGrid
+            ? colliderGrid.queryRadius(nextX, nextZ, 2.0, this.colliderQueryOut)
+            : colliders;
+          for (let c = 0; c < nearbyCols.length; c++) {
+            const col = nearbyCols[c];
             const pad = 0.48;
             if (
               nextX > col.minX - pad &&
@@ -541,7 +687,7 @@ export class PedestrianSystem {
         p.rig.shoulderR.rotation.x *= 1 - damp;
         p.rig.torsoGroup.position.y = 0.86;
         if (p.state === 'bus_wait' || p.state === 'shop_pause') {
-          p.rig.headGroup.rotation.y = Math.sin(performance.now() * 0.001 + p.seed) * 0.25;
+          p.rig.headGroup.rotation.y = Math.sin(nowSec + p.seed) * 0.25;
         }
       }
 

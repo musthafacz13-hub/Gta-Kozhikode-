@@ -9,6 +9,7 @@ import {
   resolveRestaurantCategoryForBuilding,
   type AnimatedRestaurantInstance,
 } from './RestaurantInteriorFactory.ts';
+import { mergeGroupStaticMeshes } from './MeshMergeUtils.ts';
 
 export type ResidentialBuildingArchetype =
   | 'kerala_traditional'
@@ -521,10 +522,13 @@ export function buildProceduralBuildingLOD(
       const tank = new THREE.Mesh(geos.unitCylinder, mats.waterTankMat);
       tank.scale.set(1.25, 1.25, 1.25);
       tank.position.set(spec.width * 0.24, 0.36 + totalH + 0.95, -spec.depth * 0.2);
-      tank.castShadow = true;
+      tank.castShadow = false;
       lod0.add(tank);
     }
   }
+
+  // Merge static architectural meshes by material (preserves dynamic interior fans, steam, NPCs)
+  mergeGroupStaticMeshes(lod0, { namePrefix: 'bldg' });
 
   // --- LOD1: Lightweight Distance Silhouette (2–3 draw calls) ---
   lod1.add(makeScaledBox(geos, stuccoMat, spec.width, totalH, spec.depth, 0, 0.36 + totalH / 2, 0, false, false));
@@ -720,6 +724,7 @@ export function buildRailwayStationComplex(
 
   // CLT Junction Express Snack & Parcel Counter Kiosk under East Arrival Canopy
   const expressKiosk = new THREE.Group();
+  expressKiosk.userData.noMerge = true;
   expressKiosk.position.set(10.2, 0.55, depth / 2 - 0.1);
   expressKiosk.add(makeScaledBox(geos, mats.teakWoodMat, 3.6, 1.05, 1.15, 0, 0.52, 0, true, true));
   expressKiosk.add(makeScaledBox(geos, mats.stuccoCreamMat, 3.7, 0.08, 1.25, 0, 1.08, 0, false, true));
@@ -749,6 +754,8 @@ export function buildRailwayStationComplex(
   lod1Tower.scale.set(11, 10.6, 5.5);
   lod1Tower.position.set(0, 5.6, 2.2);
   lod1.add(lod1Tower);
+
+  mergeGroupStaticMeshes(lod0, { namePrefix: 'landmark' });
 
   lod.addLevel(lod0, 0);
   lod.addLevel(lod1, 140);

@@ -22,6 +22,7 @@ export class PerformanceMonitor {
   private textures = 0;
 
   private readonly scratchSort: number[] = [];
+  private readonly wallScratchSort: number[] = [];
 
   constructor(sampleCapacity = 120) {
     this.sampleCapacity = Math.max(10, sampleCapacity);
@@ -65,12 +66,12 @@ export class PerformanceMonitor {
     nowMs: number,
     isSoftwareGl: boolean,
   ): number {
-    if (isSoftwareGl || this.sampleCount < 24 || nowMs - this.lastAdaptiveSwitchMs < 2500) {
+    if (isSoftwareGl || this.sampleCount < 24 || nowMs - this.lastAdaptiveSwitchMs < 2200) {
       return currentRatio;
     }
 
     const snap = this.getSnapshot();
-    if (snap.cpuFrameMsP95 > 24 || (snap.fps > 0 && snap.fps < 34)) {
+    if (snap.cpuFrameMsP95 > 16 || (snap.fps > 0 && snap.fps < 48)) {
       const next = Math.max(minRatio, Number((currentRatio - 0.15).toFixed(2)));
       if (next !== currentRatio) {
         this.lastAdaptiveSwitchMs = nowMs;
@@ -78,7 +79,7 @@ export class PerformanceMonitor {
       return next;
     }
 
-    if (snap.cpuFrameMsP95 < 12 && snap.fps >= 52 && currentRatio < maxRatio) {
+    if (snap.cpuFrameMsP95 < 8 && snap.fps >= 58 && currentRatio < maxRatio) {
       const next = Math.min(maxRatio, Number((currentRatio + 0.1).toFixed(2)));
       if (next !== currentRatio) {
         this.lastAdaptiveSwitchMs = nowMs;
@@ -93,6 +94,8 @@ export class PerformanceMonitor {
     if (this.sampleCount === 0) {
       return {
         fps: 0,
+        minFps: 0,
+        avgFrameMs: 0,
         cpuFrameMsP50: 0,
         cpuFrameMsP95: 0,
         lastStepMs: 0,
@@ -106,19 +109,30 @@ export class PerformanceMonitor {
     }
 
     this.scratchSort.length = this.sampleCount;
+    this.wallScratchSort.length = this.sampleCount;
+    let totalCpuMs = 0;
     let totalWallMs = 0;
     for (let i = 0; i < this.sampleCount; i++) {
-      this.scratchSort[i] = this.frameSamplesMs[i];
-      totalWallMs += this.wallDeltaSamplesMs[i];
+      const cpu = this.frameSamplesMs[i];
+      const wall = this.wallDeltaSamplesMs[i];
+      this.scratchSort[i] = cpu;
+      this.wallScratchSort[i] = wall;
+      totalCpuMs += cpu;
+      totalWallMs += wall;
     }
     this.scratchSort.sort((a, b) => a - b);
+    this.wallScratchSort.sort((a, b) => a - b);
 
     const p50Idx = Math.floor(0.5 * (this.sampleCount - 1));
     const p95Idx = Math.min(this.sampleCount - 1, Math.floor(0.95 * (this.sampleCount - 1)));
+    const avgCpuMs = totalCpuMs / this.sampleCount;
     const avgWallMs = totalWallMs / this.sampleCount;
+    const p95WallMs = this.wallScratchSort[p95Idx];
 
     return {
       fps: avgWallMs > 0.001 ? Math.round(Math.min(240, 1000 / avgWallMs)) : 0,
+      minFps: p95WallMs > 0.001 ? Math.round(Math.min(240, 1000 / p95WallMs)) : 0,
+      avgFrameMs: Number(avgCpuMs.toFixed(2)),
       cpuFrameMsP50: Number(this.scratchSort[p50Idx].toFixed(2)),
       cpuFrameMsP95: Number(this.scratchSort[p95Idx].toFixed(2)),
       lastStepMs: Number(this.lastStepMs.toFixed(2)),

@@ -11,6 +11,7 @@ import {
   poseNpcSeated,
   type ArticulatedKeralaNpcRig,
 } from './KeralaNpcRig.ts';
+import { mergeGroupStaticMeshes } from './MeshMergeUtils.ts';
 
 export type ChaiPeedikaNpcRole =
   | 'bench_sitter'
@@ -92,12 +93,12 @@ const shopMats = {
     transparent: true,
     opacity: 0.9,
   }),
-  glassCaseMat: new THREE.MeshPhysicalMaterial({
+  glassCaseMat: new THREE.MeshStandardMaterial({
     color: 0xe0f2fe,
-    roughness: 0.08,
+    roughness: 0.1,
+    metalness: 0.12,
     transparent: true,
     opacity: 0.36,
-    clearcoat: 1.0,
   }),
   plasticBlueMat: new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.45 }),
   plasticRedMat: new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.45 }),
@@ -228,6 +229,7 @@ export function buildKeralaChaiPeedika(
   root.add(bulb);
 
   const ceilingFanRotor = new THREE.Group();
+  ceilingFanRotor.userData.noMerge = true;
   ceilingFanRotor.position.set(-0.4, 2.58, 0.45);
   const fanStem = new THREE.Mesh(unitCyl, shopMats.steelMat);
   fanStem.scale.set(0.05, 0.34, 0.05);
@@ -272,6 +274,7 @@ export function buildKeralaChaiPeedika(
   const kettleSteam = new THREE.Mesh(unitSphere, shopMats.steamMat);
   kettleSteam.scale.set(0.2, 0.2, 0.2);
   kettleSteam.position.set(-1.75, 1.92, -0.5);
+  kettleSteam.userData.noMerge = true;
   root.add(samovar, samovarCap, kettle, kettleSteam);
 
   const steamPuffs: THREE.Mesh[] = [kettleSteam];
@@ -279,6 +282,7 @@ export function buildKeralaChaiPeedika(
     const puff = new THREE.Mesh(unitSphere, shopMats.steamMat);
     puff.scale.setScalar(0.14);
     puff.position.set(-1.75, 1.85 + i * 0.14, -0.5);
+    puff.userData.noMerge = true;
     root.add(puff);
     steamPuffs.push(puff);
   }
@@ -317,11 +321,13 @@ export function buildKeralaChaiPeedika(
 
   const servingCupOnCounter = createFoodModel('chai_glass');
   servingCupOnCounter.position.set(0.12, 1.12, -0.05);
+  servingCupOnCounter.userData.noMerge = true;
   root.add(servingCupOnCounter);
 
   const meterChaiStream = new THREE.Mesh(unitCyl, shopMats.chaiStreamMat);
   meterChaiStream.scale.set(0.024, 0.42, 0.024);
   meterChaiStream.position.set(-0.92, 1.56, -0.95);
+  meterChaiStream.userData.noMerge = true;
   root.add(meterChaiStream);
 
   // Outdoor Roadside Seating: Wooden Benches, Plastic Chairs, Small Tables
@@ -359,7 +365,8 @@ export function buildKeralaChaiPeedika(
     pz: number,
     yaw: number,
   ): ArticulatedKeralaNpcRig => {
-    const rig = createKeralaNpcRig(variant, seed, 58);
+    const rig = createKeralaNpcRig(variant, seed, 28);
+    rig.lod.userData.noMerge = true;
     rig.lod.position.set(px, 0.14, pz);
     rig.lod.rotation.y = yaw;
     root.add(rig.lod);
@@ -587,6 +594,9 @@ export function buildKeralaChaiPeedika(
       return dist;
     },
   };
+
+  // Merge static tea shop stall, furniture, samovar, and display plates by material
+  mergeGroupStaticMeshes(root, { namePrefix: 'chai_shop' });
 
   return instance;
 }
